@@ -11,20 +11,57 @@ class EcoRouteApi {
               defaultValue: 'http://10.0.2.2:8000/api',
             ),
             connectTimeout: const Duration(seconds: 8),
-            receiveTimeout: const Duration(seconds: 12),
+            receiveTimeout: const Duration(seconds: 32),
           ),
         );
   final Dio _client;
+  String? _refresh;
+  String? _access;
+  void Function()? onExpired;
+
+  Future<void> register(String email, String password) async {
+    await _client
+        .post('/auth/register', data: {'email': email, 'password': password});
+  }
+
+  Future<void> login(String email, String password) async {
+    final response = await _client.post<Map<String, dynamic>>('/auth/token',
+        data: {'username': email.trim().toLowerCase(), 'password': password});
+    _refresh = response.data!['refresh'] as String;
+    _access = response.data!['access'] as String;
+  }
+
+  Future<Response<Map<String, dynamic>>> _routes(
+      String source, String destination) {
+    return _client.post<Map<String, dynamic>>('/routes',
+        options: Options(headers: {'Authorization': 'Bearer $_access'}),
+        data: {'source': source, 'destination': destination});
+  }
 
   Future<RouteResponse> findRoutes(String source, String destination) async {
     try {
-      final response = await _client.post<Map<String, dynamic>>(
-        '/routes',
-        data: {'source': source, 'destination': destination},
-      );
+      final response = await _routes(source, destination);
       return RouteResponse.fromJson(response.data!);
-    } on DioException {
-      if (const bool.fromEnvironment('USE_DEMO_DATA')) {
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        try {
+          final tokens = await _client.post<Map<String, dynamic>>(
+              '/auth/token/refresh',
+              data: {'refresh': _refresh});
+          _access = tokens.data!['access'] as String;
+          final response = await _routes(source, destination);
+          return RouteResponse.fromJson(response.data!);
+        } on DioException catch (retry) {
+          if (retry.response?.statusCode == 401) onExpired?.call();
+          rethrow;
+        }
+      }
+      final body = error.response?.data;
+      if (body is Map && body['detail'] is String) {
+        throw Exception(body['detail']);
+      }
+      if (error.response == null &&
+          const bool.fromEnvironment('USE_DEMO_DATA')) {
         return _demoResponse(source, destination);
       }
       rethrow;

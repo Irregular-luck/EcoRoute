@@ -8,7 +8,7 @@ from .models import EnvironmentalReading, RouteScore
 from .noise import NoisePredictor
 from .risk import calculate_risk
 from .serializers import NoiseRequestSerializer, RiskRequestSerializer, RouteRequestSerializer
-from .services import LocationNotFoundError, build_recommendations, persist_recommendations
+from .services import LocationNotFoundError, RoutingUnavailable, build_recommendations, persist_recommendations
 
 
 class RouteRecommendationView(APIView):
@@ -24,6 +24,8 @@ class RouteRecommendationView(APIView):
             )
         except LocationNotFoundError as error:
             return Response({"detail": str(error)}, status=400)
+        except RoutingUnavailable as error:
+            return Response({"detail": str(error)}, status=503)
         routes = persist_recommendations(result)
         return Response({"source": result["source"], "destination": result["destination"], "routes": routes})
 
