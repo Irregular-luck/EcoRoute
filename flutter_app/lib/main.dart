@@ -6,12 +6,23 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'api.dart';
+import 'auth_screen.dart';
 import 'models.dart';
 
-final apiProvider = Provider<EcoRouteApi>((ref) => EcoRouteApi());
+const _primaryTileUrl = String.fromEnvironment(
+  'MAP_TILE_URL',
+  defaultValue: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+);
+const _fallbackTileUrl = String.fromEnvironment(
+  'MAP_TILE_FALLBACK_URL',
+  defaultValue: 'https://tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
+);
+
+final apiProvider = Provider.autoDispose<EcoRouteApi>((ref) => EcoRouteApi());
+final sessionProvider = StateProvider<EcoRouteApi?>((ref) => null);
 final routeSearchProvider =
-    StateNotifierProvider<RouteSearchController, AsyncValue<RouteResponse?>>(
-  (ref) => RouteSearchController(ref.read(apiProvider)),
+    StateNotifierProvider.autoDispose<RouteSearchController, AsyncValue<RouteResponse?>>(
+  (ref) => RouteSearchController(ref.read(sessionProvider)!),
 );
 
 class RouteSearchController extends StateNotifier<AsyncValue<RouteResponse?>> {
@@ -21,9 +32,10 @@ class RouteSearchController extends StateNotifier<AsyncValue<RouteResponse?>> {
   Future<void> find(String source, String destination) async {
     state = const AsyncLoading();
     try {
-      state = AsyncData(await _api.findRoutes(source, destination));
+      final result = await _api.findRoutes(source, destination);
+      if (mounted) state = AsyncData(result);
     } catch (error, stackTrace) {
-      state = AsyncError(error, stackTrace);
+      if (mounted) state = AsyncError(error, stackTrace);
     }
   }
 }
@@ -54,7 +66,17 @@ class EcoRouteApp extends StatelessWidget {
         useMaterial3: true,
       ),
       themeMode: ThemeMode.system,
-      home: const HomeScreen(),
+      home: Consumer(builder: (context, ref, _) {
+        if (ref.watch(sessionProvider) != null) return const HomeScreen();
+        return AuthScreen(api: ref.watch(apiProvider), onLogin: (api) {
+          api.onExpired = () {
+            if (ref.read(sessionProvider) == api) {
+              ref.read(sessionProvider.notifier).state = null;
+            }
+          };
+          ref.read(sessionProvider.notifier).state = api;
+        });
+      }),
     );
   }
 }
@@ -105,6 +127,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       appBar: AppBar(
         title: const Text('EcoRoute'),
         actions: [
+          IconButton(
+            tooltip: 'Log out',
+            icon: const Icon(Icons.logout),
+            onPressed: () => ref.read(sessionProvider.notifier).state = null,
+          ),
           IconButton(
             tooltip: 'About EcoRoute',
             icon: const Icon(Icons.info_outline),
@@ -320,6 +347,11 @@ class ResultsScreen extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             if (result.isDemo) const _DemoNotice(),
+            if (result.routes.length == 1)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text('Only one distinct driving route was found. No comparison is available.'),
+              ),
             Text(
               '${result.source.label}  →  ${result.destination.label}',
               style: Theme.of(context).textTheme.titleMedium,
@@ -603,7 +635,8 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
             options: MapOptions(initialCenter: center, initialZoom: 13),
             children: [
               TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                urlTemplate: _primaryTileUrl,
+                fallbackUrl: _fallbackTileUrl,
                 userAgentPackageName: 'com.ecoroute.app',
               ),
               PolylineLayer(
@@ -792,7 +825,7 @@ class AnalyticsScreen extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            'Today’s route comparison',
+            result.routes.length == 1 ? 'Route exposure' : 'Today’s route comparison',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
@@ -851,7 +884,7 @@ class AnalyticsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    '${safest.name} is the lower-exposure option at ${safest.risk.total}/100 risk. It has AQI ${safest.aqi.average} and predicted noise of ${safest.noise.decibels.toStringAsFixed(0)} dB.',
+                    '${safest.name}${result.routes.length > 1 ? " has the lowest estimated exposure" : ""} • Risk ${safest.risk.total}/100. AQI ${safest.aqi.average}, predicted noise ${safest.noise.decibels.toStringAsFixed(0)} dB.',
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonalIcon(

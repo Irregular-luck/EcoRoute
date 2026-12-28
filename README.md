@@ -25,10 +25,18 @@ EcoRoute is an Android-first Flutter application and Django REST API that recomm
 
 For a physical Android device, replace `10.0.2.2` with the LAN IP address of the API host. `flutter create --platforms=android .` can generate any missing platform runner files if this source directory is copied into a fresh Flutter project.
 
+## Accounts
+
+Choose **New to EcoRoute? Create account** and enter an email and password. After registration, enter the password again and log in. The app holds tokens in memory. Logging out or restarting the app requires another login. Use test credentials over local HTTP and HTTPS for real accounts.
+
+1. Send `email` and `password` to `POST /api/auth/register`. Success returns HTTP 201 without tokens.
+2. Send the trimmed, lowercase email as `username` with `password` to `POST /api/auth/token`.
+3. Include `Authorization: Bearer <access>` on all non-auth API requests. Send `refresh` to `POST /api/auth/token/refresh` to renew access.
+
 ## API
 
 `POST /api/routes` accepts `{ "source": "Bengaluru", "destination": "Indiranagar" }` and returns ranked alternatives. Other endpoints: `POST /api/predict-noise`, `POST /api/calculate-risk`, and `GET /api/aqi`, `/api/traffic`, `/api/weather`, `/api/recommendation`, and `/api/analytics`. JWT tokens are available at `POST /api/auth/token` and `POST /api/auth/token/refresh`.
 
 ## Production notes
 
-Provider clients deliberately fail closed into explicit `demo` source data when credentials are absent. Add a reverse proxy/TLS, secret manager, JWT authentication, rate limiting, observability, and provider-specific request limits before public deployment.
+Provider clients use demo values when credentials are absent. Before public deployment, configure HTTPS and a private Django secret key, review rate limits, and scope stored route readings and analytics to individual users. The current latest readings and aggregate analytics are shared across authenticated accounts.

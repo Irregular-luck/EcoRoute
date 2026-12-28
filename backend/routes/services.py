@@ -1,6 +1,8 @@
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 import hashlib
+from math import cos, hypot, radians
+from time import monotonic, sleep
 import random
 import re
 from typing import Any
@@ -72,32 +74,109 @@ def resolve_location(label: str) -> tuple[float, float]:
     raise LocationNotFoundError(f"Could not find the location: {label}.")
 
 
-def fallback_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
-    ox, oy = origin
-    dx, dy = destination
-    distance = max(2.0, ((dx - ox) ** 2 + (dy - oy) ** 2) ** .5 * 102)
-    variants = [("Route A", .0, .0, 1.0), ("Route B", .012, -.008, 1.12), ("Route C", -.010, .011, .93)]
-    return [Candidate(name, [[ox, oy], [(ox + dx) / 2 + bx, (oy + dy) / 2 + by], [dx, dy]], round(distance * factor, 1), round(distance * factor * 2.2), ["primary", "secondary", "residential"]) for name, bx, by, factor in variants]
+class RoutingUnavailable(Exception):
+    pass
+
+
+def _request_routes(points, timeout):
+    path = ";".join(f"{lon},{lat}" for lon, lat in points)
+    url = f"{settings.OSRM_BASE_URL.rstrip('/')}/route/v1/driving/{path}"
+    response = requests.get(url, params={
+        "alternatives": "true" if len(points) == 2 else "false",
+        "overview": "full", "geometries": "geojson", "steps": "true",
+    }, timeout=timeout)
+    response.raise_for_status()
+    return response.json().get("routes", [])
+
+
+def _waypoints(origin, destination):
+    # Offset the trip midpoint to either side in a local kilometre projection.
+    x, y = origin
+    lon, lat = destination
+    scale = cos(radians((y + lat) / 2))
+    if scale < .05 or abs(lon - x) > 180:
+        return
+    dx, dy = (lon - x) * scale, lat - y
+    span = hypot(dx, dy)
+    if span * 111 < 1:
+        return
+    offset = min(.14 * span, 20 / 111)
+    for side in (1, -1):
+        yield (round((x + lon) / 2 - side * offset * dy / span / scale, 6),
+               round((y + lat) / 2 + side * offset * dx / span, 6))
+
+
+def _edges(coords):
+    # Full OSRM geometry preserves shared road edges even across via points.
+    edges = {}
+    length = 0
+    for a, b in zip(coords, coords[1:]):
+        distance = hypot((a[0] - b[0]) * cos(radians(a[1])), a[1] - b[1])
+        edges[tuple(sorted((tuple(a), tuple(b))))] = distance
+        length += distance
+    return edges, length
 
 
 def generate_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
-    """Use OSRM alternatives when reachable; preserve a reliable offline development path."""
+    candidates, paths = [], []
+    baseline = None
+    start = monotonic()
     try:
-        url = f"{settings.OSRM_BASE_URL.rstrip('/')}/route/v1/driving/{origin[0]},{origin[1]};{destination[0]},{destination[1]}"
-        response = requests.get(url, params={"alternatives": "true", "overview": "full", "geometries": "geojson", "steps": "true"}, timeout=7)
-        response.raise_for_status()
-        payload = response.json()
-        routes = payload.get("routes", [])[:3]
-        if len(routes) >= 3:
-            candidates = []
-            for index, item in enumerate(routes):
-                legs = item.get("legs", [])
-                segments = [step.get("name") or step.get("ref") or "road" for leg in legs for step in leg.get("steps", [])]
-                candidates.append(Candidate(f"Route {chr(65 + index)}", item["geometry"]["coordinates"], round(item["distance"] / 1000, 1), max(1, round(item["duration"] / 60)), segments[:50]))
+        direct = _request_routes([origin, destination], 7)
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        raise RoutingUnavailable("Routing service unavailable. Please try again.") from exc
+
+    def consider(item):
+        nonlocal baseline
+        try:
+            coords = item["geometry"]["coordinates"]
+            distance, duration = item["distance"], item["duration"]
+            if len(coords) < 2 or distance <= 0 or duration <= 0:
+                return
+            if baseline and (distance > baseline[0] * 1.5 or duration > baseline[1] * 1.6):
+                return
+            edges, length = _edges(coords)
+            unique = sum(edges.values())
+            if not unique or unique < .96 * length:
+                return
+            for previous, size in paths:
+                shared = sum(edges[key] for key in edges.keys() & previous.keys())
+                if shared >= .85 * min(size, unique):
+                    return
+            segments = [step.get("name") or step.get("ref") or "road"
+                        for leg in item.get("legs", []) for step in leg.get("steps", [])]
+            name = f"Route {chr(65 + len(candidates))}"
+            candidates.append(Candidate(name, coords, round(distance / 1000, 1),
+                                        max(1, round(duration / 60)), segments[:50]))
+            paths.append((edges, unique))
+            if baseline is None:
+                baseline = distance, duration
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+            return
+
+    for item in direct or []:
+        consider(item)
+        if len(candidates) == 3:
             return candidates
-    except (requests.RequestException, ValueError, KeyError):
-        pass
-    return fallback_routes(origin, destination)
+    if not candidates:
+        raise RoutingUnavailable("No driving route found between these locations.")
+
+    # Limit extra requests and retain valid routes if a probe fails.
+    last_request = start
+    for via in _waypoints(origin, destination):
+        if len(candidates) >= 3:
+            break
+        sleep(max(0, last_request + 1 - monotonic()))
+        last_request = monotonic()
+        remaining = start + 10 - last_request
+        if remaining < .5:
+            break
+        try:
+            for item in _request_routes([origin, via, destination], min(4, remaining))[:1]:
+                consider(item)
+        except (requests.RequestException, ValueError, AttributeError, TypeError):
+            break
+    return candidates
 
 
 def demo_metrics(candidate: Candidate, index: int) -> dict[str, Any]:
@@ -193,7 +272,7 @@ def build_recommendations(source_label: str, destination_label: str) -> dict[str
         if item is fastest: recommendations.append("Fastest Route")
         if item is cleanest: recommendations.append("Cleanest Route")
         if item is quietest: recommendations.append("Quietest Route")
-        item["recommendations"] = recommendations
+        item["recommendations"] = recommendations if len(ranked) > 1 else []
     return {"source": {"label": source_label, "coordinates": [origin[1], origin[0]]}, "destination": {"label": destination_label, "coordinates": [destination[1], destination[0]]}, "routes": ranked}
 
 
