@@ -13,7 +13,7 @@ from django.contrib.gis.geos import LineString, Point
 from django.db import transaction
 
 from .models import EnvironmentalReading, NoisePrediction, Route, RouteScore, RouteSearch, SHAPExplanation
-from .noise import NoisePredictor
+from .noise import NoisePredictor, regional_noise
 from .risk import calculate_risk
 
 KNOWN_LOCATIONS = {
@@ -310,7 +310,9 @@ def build_recommendations(source_label: str, destination_label: str) -> dict[str
     for index, candidate in enumerate(candidates):
         midpoint = tuple(candidate.coordinates[len(candidate.coordinates) // 2])
         metrics = enrich_with_traffic(enrich_with_aqi(enrich_with_weather(demo_metrics(candidate, index), midpoint), midpoint), midpoint)
-        noise = predictor.predict(metrics["traffic_score"], metrics["motorcycle_share"], metrics["bus_share"], metrics["speed_kph"], metrics["rain_probability"])
+        noise = regional_noise(candidate.coordinates) or predictor.predict(
+            metrics["traffic_score"], metrics["motorcycle_share"], metrics["bus_share"],
+            metrics["speed_kph"], metrics["rain_probability"])
         risk = calculate_risk(metrics["aqi_average"], noise.decibels, metrics["traffic_score"], metrics["weather_impact_score"])
         ranked.append({"route": candidate, "metrics": metrics, "noise": noise, "risk": risk})
     balanced = min(ranked, key=lambda item: item["risk"].total)
@@ -322,7 +324,8 @@ def build_recommendations(source_label: str, destination_label: str) -> dict[str
         if item is balanced: recommendations.append("Balanced EcoRoute")
         if item is fastest: recommendations.append("Fastest Route")
         if item is cleanest: recommendations.append("Cleanest Route")
-        if item is quietest: recommendations.append("Quietest Route")
+        if item is quietest and all(entry["noise"].inputs for entry in ranked):
+            recommendations.append("Quietest Route")
         item["recommendations"] = recommendations if len(ranked) > 1 else []
     return {"source": {"label": source_label, "coordinates": [origin[1], origin[0]]}, "destination": {"label": destination_label, "coordinates": [destination[1], destination[0]]}, "routes": ranked}
 
@@ -339,7 +342,7 @@ def persist_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
         candidate, metrics, noise, risk = item["route"], item["metrics"], item["noise"], item["risk"]
         route = Route.objects.create(search=search, name=candidate.name, geometry=LineString(*candidate.coordinates), distance_km=candidate.distance_km, duration_minutes=candidate.duration_minutes, road_segments=candidate.road_segments)
         EnvironmentalReading.objects.create(route=route, provider=metrics["source"], aqi_average=metrics["aqi_average"], aqi_maximum=metrics["aqi_maximum"], traffic_score=metrics["traffic_score"], traffic_level=metrics["traffic_level"], traffic_delay_minutes=metrics["traffic_delay_minutes"], temperature_c=metrics["temperature_c"], humidity_percent=metrics["humidity_percent"], wind_speed_kph=metrics["wind_speed_kph"], rain_probability=metrics["rain_probability"], weather_description=metrics["weather_description"], weather_impact_score=metrics["weather_impact_score"])
-        prediction = NoisePrediction.objects.create(route=route, model_version=noise.model_version, predicted_db=noise.decibels, input_features={key: metrics[key] for key in ("traffic_score", "motorcycle_share", "bus_share", "speed_kph", "rain_probability")})
+        prediction = NoisePrediction.objects.create(route=route, model_version=noise.model_version, predicted_db=noise.decibels, input_features=noise.inputs or {key: metrics[key] for key in ("traffic_score", "motorcycle_share", "bus_share", "speed_kph", "rain_probability")})
         SHAPExplanation.objects.create(prediction=prediction, contributors=noise.contributors, user_summary=noise.summary)
         RouteScore.objects.create(route=route, aqi_score=risk.aqi, noise_score=risk.noise, traffic_score=risk.traffic, weather_score=risk.weather, environmental_risk_score=risk.total, category=risk.category, is_recommended="Balanced EcoRoute" in item["recommendations"])
         serialized.append({"id": str(route.id), "name": candidate.name, "coordinates": candidate.coordinates, "distance_km": candidate.distance_km, "duration_minutes": candidate.duration_minutes, "road_segments": candidate.road_segments, "aqi": {"average": metrics["aqi_average"], "maximum": metrics["aqi_maximum"], "category": aqi_category(metrics["aqi_average"])}, "traffic": {"score": metrics["traffic_score"], "level": metrics["traffic_level"], "delay_minutes": metrics["traffic_delay_minutes"]}, "weather": {"temperature_c": metrics["temperature_c"], "humidity_percent": metrics["humidity_percent"], "wind_speed_kph": metrics["wind_speed_kph"], "rain_probability": metrics["rain_probability"], "description": metrics["weather_description"], "impact_score": metrics["weather_impact_score"]}, "noise": {"decibels": noise.decibels, "model_version": noise.model_version, "contributors": noise.contributors, "explanation": noise.summary}, "risk": asdict(risk), "recommendations": item["recommendations"]})
