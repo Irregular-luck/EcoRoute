@@ -117,7 +117,7 @@ def _edges(coords):
     return edges, length
 
 
-def generate_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+def generate_osrm_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
     candidates, paths = [], []
     baseline = None
     start = monotonic()
@@ -177,6 +177,57 @@ def generate_routes(origin: tuple[float, float], destination: tuple[float, float
         except (requests.RequestException, ValueError, AttributeError, TypeError):
             break
     return candidates
+
+
+def generate_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+    tomtom_candidates = generate_tomtom_routes(origin, destination)
+    if len(tomtom_candidates) >= 2:
+        return tomtom_candidates
+    try:
+        alternatives = generate_osrm_routes(origin, destination)
+    except RoutingUnavailable:
+        if tomtom_candidates:
+            return tomtom_candidates
+        raise
+    return alternatives if len(alternatives) > len(tomtom_candidates) else tomtom_candidates
+
+
+def generate_tomtom_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+    if not settings.TRAFFIC_API_KEY:
+        return []
+    try:
+        locations = f"{origin[1]},{origin[0]}:{destination[1]},{destination[0]}"
+        response = requests.get(
+            f"https://api.tomtom.com/routing/1/calculateRoute/{locations}/json",
+            params={
+                "key": settings.TRAFFIC_API_KEY,
+                "traffic": "true",
+                "travelMode": "car",
+                "routeType": "fastest",
+                "maxAlternatives": 2,
+            },
+            timeout=25,
+        )
+        response.raise_for_status()
+        candidates = []
+        for index, route in enumerate(response.json().get("routes", [])[:3]):
+            points = [
+                [point["longitude"], point["latitude"]]
+                for leg in route.get("legs", [])
+                for point in leg.get("points", [])
+            ]
+            summary = route["summary"]
+            if len(points) >= 2:
+                candidates.append(Candidate(
+                    f"Route {chr(65 + index)}",
+                    points,
+                    round(summary["lengthInMeters"] / 1000, 1),
+                    max(1, round(summary["travelTimeInSeconds"] / 60)),
+                    ["road"],
+                ))
+        return candidates
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return []
 
 
 def demo_metrics(candidate: Candidate, index: int) -> dict[str, Any]:

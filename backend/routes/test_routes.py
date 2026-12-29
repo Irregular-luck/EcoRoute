@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 import requests
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from .services import RoutingUnavailable, build_recommendations, generate_routes
 
@@ -11,6 +11,7 @@ def road(offset=0, distance=10000):
             "distance": distance, "duration": 600}
 
 
+@override_settings(TRAFFIC_API_KEY="")
 @patch("routes.services.sleep", return_value=None)
 @patch("routes.services._request_routes")
 class AlternativeTests(SimpleTestCase):
@@ -37,3 +38,13 @@ class AlternativeTests(SimpleTestCase):
         fetch.return_value = []
         with self.assertRaises(RoutingUnavailable):
             generate_routes((0, 0), (.1, 0))
+
+    def test_single_tomtom_route(self, fetch, _):
+        endpoints = ((0, 0), (.1, 0))
+        fetch.return_value = [road()]
+        single = generate_routes(*endpoints)
+        with patch("routes.services.generate_tomtom_routes", return_value=single):
+            fetch.return_value = [road(), road(.01)]
+            self.assertEqual(len(generate_routes(*endpoints)), 2)
+            fetch.side_effect = requests.Timeout()
+            self.assertEqual(generate_routes(*endpoints), single)
