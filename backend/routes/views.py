@@ -19,6 +19,7 @@ class RouteRecommendationView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             result = build_recommendations(
+                preferences=serializer.validated_data["preferences"],
                 source_label=serializer.validated_data["source"],
                 destination_label=serializer.validated_data["destination"],
             )
@@ -27,7 +28,7 @@ class RouteRecommendationView(APIView):
         except RoutingUnavailable as error:
             return Response({"detail": str(error)}, status=503)
         routes = persist_recommendations(result)
-        return Response({"source": result["source"], "destination": result["destination"], "routes": routes})
+        return Response({"preferences": result["preferences"], "source": result["source"], "destination": result["destination"], "routes": routes})
 
 
 class NoisePredictionView(APIView):

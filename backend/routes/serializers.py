@@ -1,7 +1,18 @@
 from rest_framework import serializers
+from .preferences import CRITERIA
 
 
 class RouteRequestSerializer(serializers.Serializer):
+    preferences = serializers.ListField(
+        child=serializers.ChoiceField(choices=CRITERIA), allow_empty=False,
+        max_length=3, default=lambda: list(CRITERIA),
+    )
+
+    def validate_preferences(self, values):
+        if len(set(values)) != len(values):
+            raise serializers.ValidationError("Select each preference only once.")
+        return values
+
     source = serializers.CharField(max_length=255, trim_whitespace=True)
     destination = serializers.CharField(max_length=255, trim_whitespace=True)
 

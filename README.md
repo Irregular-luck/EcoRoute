@@ -1,6 +1,6 @@
 # EcoRoute
 
-EcoRoute is an Android-first Flutter application and Django REST API that recommends travel routes by environmental exposure rather than time alone. It scores AQI, traffic, weather, and predicted noise to surface a balanced low-risk route alongside fastest, cleanest, and quietest alternatives.
+EcoRoute compares driving routes using any combination of air quality, predicted noise and traffic delay. Choose priorities in the Flutter app before each search. Weather is shown for context.
 
 ## What is included
 
@@ -8,7 +8,7 @@ EcoRoute is an Android-first Flutter application and Django REST API that recomm
 - Django REST API backed by PostgreSQL/PostGIS.
 - Provider boundaries for OSRM, OpenAQ/WAQI, traffic, and OpenWeatherMap.
 - Noise-prediction adapter with a deployable TensorFlow LSTM model hook and an explainable safe fallback for development.
-- Risk engine: `0.35 × AQI + 0.25 × noise + 0.25 × traffic + 0.15 × weather`.
+- [Personalized ranking](docs/architecture.md) with equal weights for selected priorities and a cost breakdown per route.
 - Docker Compose environment for API, PostGIS, Redis, and Celery worker.
 
 ## Quick start
@@ -34,6 +34,8 @@ Choose **New to EcoRoute? Create account** and enter an email and password. Afte
 3. Include `Authorization: Bearer <access>` on all non-auth API requests. Send `refresh` to `POST /api/auth/token/refresh` to renew access.
 
 ## API
+
+For a two-priority search, send `{"source":"Bengaluru","destination":"Indiranagar","preferences":["aqi","traffic"]}` to `POST /api/routes`. Choose one to three unique values from `aqi`, `noise`, and `traffic`. Omitting preferences selects all three. Results are sorted by ascending `comparison.cost`. Deploy the updated backend before the client.
 
 `POST /api/routes` accepts `{ "source": "Bengaluru", "destination": "Indiranagar" }` and returns ranked alternatives. Other endpoints: `POST /api/predict-noise`, `POST /api/calculate-risk`, and `GET /api/aqi`, `/api/traffic`, `/api/weather`, `/api/recommendation`, and `/api/analytics`. JWT tokens are available at `POST /api/auth/token` and `POST /api/auth/token/refresh`.
 

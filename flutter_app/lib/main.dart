@@ -20,8 +20,8 @@ const _fallbackTileUrl = String.fromEnvironment(
 
 final apiProvider = Provider.autoDispose<EcoRouteApi>((ref) => EcoRouteApi());
 final sessionProvider = StateProvider<EcoRouteApi?>((ref) => null);
-final routeSearchProvider =
-    StateNotifierProvider.autoDispose<RouteSearchController, AsyncValue<RouteResponse?>>(
+final routeSearchProvider = StateNotifierProvider.autoDispose<
+    RouteSearchController, AsyncValue<RouteResponse?>>(
   (ref) => RouteSearchController(ref.read(sessionProvider)!),
 );
 
@@ -29,10 +29,11 @@ class RouteSearchController extends StateNotifier<AsyncValue<RouteResponse?>> {
   RouteSearchController(this._api) : super(const AsyncData(null));
   final EcoRouteApi _api;
 
-  Future<void> find(String source, String destination) async {
+  Future<void> find(
+      String source, String destination, List<String> preferences) async {
     state = const AsyncLoading();
     try {
-      final result = await _api.findRoutes(source, destination);
+      final result = await _api.findRoutes(source, destination, preferences);
       if (mounted) state = AsyncData(result);
     } catch (error, stackTrace) {
       if (mounted) state = AsyncError(error, stackTrace);
@@ -68,14 +69,16 @@ class EcoRouteApp extends StatelessWidget {
       themeMode: ThemeMode.system,
       home: Consumer(builder: (context, ref, _) {
         if (ref.watch(sessionProvider) != null) return const HomeScreen();
-        return AuthScreen(api: ref.watch(apiProvider), onLogin: (api) {
-          api.onExpired = () {
-            if (ref.read(sessionProvider) == api) {
-              ref.read(sessionProvider.notifier).state = null;
-            }
-          };
-          ref.read(sessionProvider.notifier).state = api;
-        });
+        return AuthScreen(
+            api: ref.watch(apiProvider),
+            onLogin: (api) {
+              api.onExpired = () {
+                if (ref.read(sessionProvider) == api) {
+                  ref.read(sessionProvider.notifier).state = null;
+                }
+              };
+              ref.read(sessionProvider.notifier).state = api;
+            });
       }),
     );
   }
@@ -91,6 +94,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _source = TextEditingController(text: 'Bengaluru');
   final _destination = TextEditingController(text: 'Indiranagar');
+  final _preferences = preferenceLabels.keys.toSet();
   bool _openingResult = false;
 
   @override
@@ -211,15 +215,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   label: const Text('Use current location'),
                 ),
                 const SizedBox(height: 12),
+                Text('Prioritize',
+                    style: Theme.of(context).textTheme.titleMedium),
+                Wrap(spacing: 8, children: [
+                  for (final entry in preferenceLabels.entries)
+                    FilterChip(
+                      label: Text(entry.value),
+                      selected: _preferences.contains(entry.key),
+                      onSelected: loading
+                          ? null
+                          : (selected) => setState(() {
+                                if (selected) {
+                                  _preferences.add(entry.key);
+                                } else {
+                                  _preferences.remove(entry.key);
+                                }
+                              }),
+                    ),
+                ]),
+                Text(
+                    _preferences.isEmpty
+                        ? 'Select at least one priority.'
+                        : 'Each selected priority has equal weight.',
+                    style: Theme.of(context).textTheme.bodySmall),
+                const SizedBox(height: 16),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(54),
                   ),
-                  onPressed: loading
+                  onPressed: loading || _preferences.isEmpty
                       ? null
                       : () => ref.read(routeSearchProvider.notifier).find(
                             _source.text.trim(),
                             _destination.text.trim(),
+                            _preferences.toList(),
                           ),
                   icon: loading
                       ? const SizedBox.square(
@@ -314,7 +343,7 @@ class _MetricLegend extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'EcoRoute ranks lower environmental exposure first. Green is safer; amber is moderate; red needs care.',
+                  'Compare AQI × distance, estimated noise over time and traffic delay. Weather is shown for context.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
@@ -346,11 +375,17 @@ class ResultsScreen extends StatelessWidget {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            Text(result.routes.first.priorities,
+                style: Theme.of(context).textTheme.titleMedium),
+            const Text(
+                'Lower cost is better for this search. Values are relative, not percentages.'),
+            const SizedBox(height: 8),
             if (result.isDemo) const _DemoNotice(),
             if (result.routes.length == 1)
               const Padding(
                 padding: EdgeInsets.only(bottom: 12),
-                child: Text('Only one distinct driving route was found. No comparison is available.'),
+                child: Text(
+                    'Only one distinct driving route was found. No comparison is available.'),
               ),
             Text(
               '${result.source.label}  →  ${result.destination.label}',
@@ -377,7 +412,7 @@ class _DemoNotice extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 12),
         child: MaterialBanner(
           content: const Text(
-            'Showing clearly labelled demo estimates. Start the API to use live route analysis.',
+            'Offline example with sample routes and readings.',
           ),
           actions: [TextButton(onPressed: () {}, child: const Text('OK'))],
         ),
@@ -398,7 +433,7 @@ class _RouteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = _riskColor(route.risk.total);
+    final color = Theme.of(context).colorScheme.primary;
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
       clipBehavior: Clip.antiAlias,
@@ -408,23 +443,13 @@ class _RouteCard extends StatelessWidget {
             tileColor: route.recommended
                 ? Theme.of(context).colorScheme.primaryContainer
                 : null,
-            title: Row(
-              children: [
-                Text(
-                  route.name,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                if (route.recommended)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Chip(label: Text('Recommended')),
-                  ),
-              ],
-            ),
+            title: Text(
+                route.recommended ? '${route.name} · Best match' : route.name,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(
               '${route.distanceKm.toStringAsFixed(1)} km  •  ${route.durationMinutes} min  •  ${route.traffic.delayMinutes} min delay',
             ),
-            trailing: _RiskBadge(score: route.risk.total, color: color),
+            trailing: _CostBadge(score: route.costText, color: color),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -456,12 +481,19 @@ class _RouteCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (route.estimates.isNotEmpty)
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                          'Uses simulated inputs for ${route.estimates.map((k) => preferenceLabels[k] ?? k).join(', ')}.',
+                          style: Theme.of(context).textTheme.bodySmall)),
                 if (route.recommendations.isNotEmpty)
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Wrap(
                       spacing: 6,
                       children: route.recommendations
+                          .where((label) => label != 'Best match')
                           .map((label) => Chip(label: Text(label)))
                           .toList(),
                     ),
@@ -517,7 +549,7 @@ void _showDetails(
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
-      builder: (_) => Padding(
+      builder: (_) => SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -528,6 +560,15 @@ void _showDetails(
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 16),
+            Text('Relative cost · ${route.costText}',
+                style: Theme.of(context).textTheme.titleMedium),
+            for (final term in route.contributions.entries)
+              Text(
+                  '${preferenceLabels[term.key]} · ${term.value.toStringAsFixed(3)}'),
+            const Divider(),
+            Text('Noise estimate',
+                style: Theme.of(context).textTheme.titleMedium),
+            Text(route.noise.explanation),
             ...route.noise.contributors.map(
               (c) => ListTile(
                 dense: true,
@@ -542,10 +583,6 @@ void _showDetails(
                   '${c.impactDb >= 0 ? '+' : ''}${c.impactDb.toStringAsFixed(1)} dB',
                 ),
               ),
-            ),
-            const Divider(),
-            Text(
-              'Risk composition: AQI ${route.risk.aqi} · Noise ${route.risk.noise} · Traffic ${route.risk.traffic} · Weather ${route.risk.weather}',
             ),
           ],
         ),
@@ -573,9 +610,9 @@ class _Fact extends StatelessWidget {
       );
 }
 
-class _RiskBadge extends StatelessWidget {
-  const _RiskBadge({required this.score, required this.color});
-  final int score;
+class _CostBadge extends StatelessWidget {
+  const _CostBadge({required this.score, required this.color});
+  final String score;
   final Color color;
   @override
   Widget build(BuildContext context) => Container(
@@ -585,18 +622,12 @@ class _RiskBadge extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
         ),
         child: Text(
-          '$score\nRisk',
+          '$score\nCost',
           textAlign: TextAlign.center,
           style: TextStyle(color: color, fontWeight: FontWeight.bold),
         ),
       );
 }
-
-Color _riskColor(int risk) => risk <= 30
-    ? Colors.green.shade700
-    : risk <= 60
-        ? Colors.orange.shade800
-        : Colors.red.shade700;
 
 class EcoMapScreen extends StatefulWidget {
   const EcoMapScreen({
@@ -615,7 +646,7 @@ class EcoMapScreen extends StatefulWidget {
   State<EcoMapScreen> createState() => _EcoMapScreenState();
 }
 
-enum MapLayer { routes, aqi, traffic, noise, risk }
+enum MapLayer { routes, aqi, traffic, noise, cost }
 
 class _EcoMapScreenState extends State<EcoMapScreen> {
   late RouteInfo _selected = widget.selected;
@@ -647,7 +678,7 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
                             .map((point) => LatLng(point[1], point[0]))
                             .toList(),
                         color: route.id == _selected.id
-                            ? _riskColor(route.risk.total)
+                            ? Theme.of(context).colorScheme.primary
                             : Colors.blueGrey.withOpacity(.55),
                         strokeWidth: route.id == _selected.id ? 6 : 3,
                       ),
@@ -701,9 +732,9 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
                     label: Text('Noise'),
                   ),
                   ButtonSegment(
-                    value: MapLayer.risk,
+                    value: MapLayer.cost,
                     icon: Icon(Icons.shield),
-                    label: Text('Risk'),
+                    label: Text('Cost'),
                   ),
                 ],
                 selected: {_layer},
@@ -730,49 +761,23 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
                             (route) => DropdownMenuItem(
                               value: route,
                               child: Text(
-                                '${route.name} · ${route.risk.total} risk',
+                                '${route.name} · cost ${route.costText}',
                               ),
                             ),
                           )
                           .toList(),
                       onChanged: (value) => setState(() => _selected = value!),
                     ),
-                    Row(
-                      children: [
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: Colors.green.shade700,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        const Text('Safe'),
-                        const SizedBox(width: 12),
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: Colors.orange.shade800,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        const Text('Moderate'),
-                        const SizedBox(width: 12),
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade700,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        const Text('High exposure'),
-                      ],
-                    ),
+                    Text(switch (_layer) {
+                      MapLayer.aqi => 'Average AQI ${_selected.aqi.average}',
+                      MapLayer.traffic =>
+                        'Estimated delay ${_selected.traffic.delayMinutes} min',
+                      MapLayer.noise =>
+                        'Estimated noise ${_selected.noise.decibels} dB',
+                      MapLayer.cost =>
+                        '${_selected.priorities} · ${_selected.costText}',
+                      MapLayer.routes => _selected.priorities,
+                    }),
                   ],
                 ),
               ),
@@ -791,20 +796,19 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
       );
 
   List<CircleMarker> _overlayPoints() {
+    final color = switch (_layer) {
+      MapLayer.aqi => Colors.teal,
+      MapLayer.traffic => Colors.orange,
+      MapLayer.noise => Colors.purple,
+      _ => Colors.blue,
+    };
     return _selected.coordinates.map((point) {
-      final amount = switch (_layer) {
-        MapLayer.aqi => _selected.aqi.average,
-        MapLayer.traffic => _selected.traffic.score,
-        MapLayer.noise => _selected.risk.noise,
-        MapLayer.risk => _selected.risk.total,
-        MapLayer.routes => 0,
-      };
       return CircleMarker(
         point: LatLng(point[1], point[0]),
         radius: 18,
-        color: _riskColor(amount).withOpacity(.38),
+        color: color.withOpacity(.38),
         borderStrokeWidth: 1,
-        borderColor: _riskColor(amount),
+        borderColor: color,
       );
     }).toList();
   }
@@ -816,16 +820,16 @@ class AnalyticsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final safest = result.routes.reduce(
-      (a, b) => a.risk.total < b.risk.total ? a : b,
-    );
+    final best = result.routes.first;
     return Scaffold(
       appBar: AppBar(title: const Text('Exposure analytics')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            result.routes.length == 1 ? 'Route exposure' : 'Today’s route comparison',
+            result.routes.length == 1
+                ? 'Route exposure'
+                : 'Today’s route comparison',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
@@ -840,10 +844,10 @@ class AnalyticsScreen extends StatelessWidget {
                     titlesData: const FlTitlesData(show: true),
                     borderData: FlBorderData(show: false),
                     minY: 0,
-                    maxY: 100,
+                    maxY: result.routes.last.cost * 1.1 + 0.1,
                     lineBarsData: [
                       LineChartBarData(
-                        isCurved: true,
+                        isCurved: false,
                         color: Theme.of(context).colorScheme.primary,
                         barWidth: 4,
                         dotData: const FlDotData(show: true),
@@ -860,7 +864,7 @@ class AnalyticsScreen extends StatelessWidget {
                             .map(
                               (entry) => FlSpot(
                                 entry.key.toDouble(),
-                                entry.value.risk.total.toDouble(),
+                                entry.value.cost,
                               ),
                             )
                             .toList(),
@@ -884,7 +888,8 @@ class AnalyticsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    '${safest.name}${result.routes.length > 1 ? " has the lowest estimated exposure" : ""} • Risk ${safest.risk.total}/100. AQI ${safest.aqi.average}, predicted noise ${safest.noise.decibels.toStringAsFixed(0)} dB.',
+                    '${best.priorities} · Lower cost is better. '
+                    '${best.recommended ? "${best.name} is a best match." : result.routes.length == 1 ? "One route available." : "All routes have equal cost."}',
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonalIcon(
@@ -906,22 +911,11 @@ class AnalyticsScreen extends StatelessWidget {
           ...result.routes.map(
             (route) => Card(
               child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor:
-                      _riskColor(route.risk.total).withOpacity(.14),
-                  child: Text(
-                    '${route.risk.total}',
-                    style: TextStyle(
-                      color: _riskColor(route.risk.total),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
                 title: Text(route.name),
                 subtitle: Text(
                   'AQI ${route.aqi.average} · ${route.noise.decibels.toStringAsFixed(0)} dB · ${route.traffic.level} traffic',
                 ),
-                trailing: Text(route.risk.category),
+                trailing: Text('Cost ${route.costText}'),
               ),
             ),
           ),

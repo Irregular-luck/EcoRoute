@@ -1,7 +1,10 @@
-from dataclasses import asdict, dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, replace
+from statistics import mean
+from .preferences import CRITERIA, rank
 from functools import lru_cache
 import hashlib
-from math import cos, hypot, radians
+from math import cos, hypot, radians, log10
 from time import monotonic, sleep
 import random
 import re
@@ -180,10 +183,10 @@ def generate_routes(origin: tuple[float, float], destination: tuple[float, float
 
 
 def demo_metrics(candidate: Candidate, index: int) -> dict[str, Any]:
-    seed = int(hashlib.sha256((candidate.name + str(candidate.distance_km)).encode()).hexdigest()[:8], 16)
+    seed = int(hashlib.sha256(f"{candidate.name}:{candidate.distance_km}:{index}".encode()).hexdigest()[:8], 16)
     rng = random.Random(seed)
-    traffic = min(96, 30 + index * 17 + rng.randint(0, 15))
-    aqi = min(220, 45 + index * 21 + rng.randint(0, 18))
+    traffic = min(96, rng.randint(12, 85))
+    aqi = min(220, rng.randint(35, 130))
     rain = rng.randint(5, 55)
     return {
         "source": "demo", "aqi_average": aqi, "aqi_maximum": aqi + rng.randint(5, 25),
@@ -201,7 +204,7 @@ def enrich_with_weather(metrics: dict[str, Any], point: tuple[float, float]) -> 
     if not settings.OPENWEATHER_API_KEY:
         return metrics
     try:
-        response = requests.get("https://api.openweathermap.org/data/2.5/weather", params={"lat": point[1], "lon": point[0], "appid": settings.OPENWEATHER_API_KEY, "units": "metric"}, timeout=5)
+        response = requests.get("https://api.openweathermap.org/data/2.5/weather", params={"lat": point[1], "lon": point[0], "appid": settings.OPENWEATHER_API_KEY, "units": "metric"}, timeout=2)
         response.raise_for_status()
         data = response.json()
         metrics.update({"source": "openweathermap", "temperature_c": data["main"]["temp"], "humidity_percent": data["main"]["humidity"], "wind_speed_kph": round(data["wind"].get("speed", 0) * 3.6, 1), "weather_description": data["weather"][0]["description"]})
@@ -215,11 +218,14 @@ def enrich_with_aqi(metrics: dict[str, Any], point: tuple[float, float]) -> dict
     if not settings.WAQI_TOKEN:
         return metrics
     try:
-        response = requests.get(f"https://api.waqi.info/feed/geo:{point[1]};{point[0]}/", params={"token": settings.WAQI_TOKEN}, timeout=5)
+        response = requests.get(f"https://api.waqi.info/feed/geo:{point[1]};{point[0]}/", params={"token": settings.WAQI_TOKEN}, timeout=2)
         response.raise_for_status()
         data = response.json()
         if data.get("status") == "ok" and isinstance(data.get("data", {}).get("aqi"), (int, float)):
             aqi = round(data["data"]["aqi"])
+            if aqi < 0:
+                return metrics
+            metrics["live_aqi"] = True
             metrics.update({"source": "waqi", "aqi_average": aqi, "aqi_maximum": aqi})
     except (requests.RequestException, KeyError, TypeError, ValueError):
         pass
@@ -231,13 +237,17 @@ def enrich_with_traffic(metrics: dict[str, Any], point: tuple[float, float]) -> 
     if not settings.TRAFFIC_API_KEY:
         return metrics
     try:
-        response = requests.get("https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json", params={"key": settings.TRAFFIC_API_KEY, "point": f"{point[1]},{point[0]}"}, timeout=5)
+        response = requests.get("https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json", params={"key": settings.TRAFFIC_API_KEY, "point": f"{point[1]},{point[0]}"}, timeout=2)
         response.raise_for_status()
         flow = response.json()["flowSegmentData"]
-        ratio = flow["currentSpeed"] / max(1, flow["freeFlowSpeed"])
+        current, free = flow["currentSpeed"], flow["freeFlowSpeed"]
+        if current <= 0 or free <= 0:
+            return metrics
+        ratio = current / free
+        metrics["delay_per_km"] = 60 * max(0, 1 / current - 1 / free)
         score = round(max(0, min(100, 100 - ratio * 100)))
         level = "Low" if score < 35 else "Moderate" if score < 60 else "Heavy" if score < 80 else "Severe"
-        metrics.update({"source": "tomtom", "traffic_score": score, "traffic_level": level, "speed_kph": round(flow["currentSpeed"]), "traffic_delay_minutes": max(0, round(metrics["traffic_delay_minutes"] * (1 + score / 100)))})
+        metrics.update({"source": "tomtom", "traffic_score": score, "traffic_level": level, "speed_kph": round(flow["currentSpeed"])})
     except (requests.RequestException, KeyError, TypeError, ValueError, ZeroDivisionError):
         pass
     return metrics
@@ -251,29 +261,68 @@ def aqi_category(aqi: int) -> str:
     return "Hazardous"
 
 
-def build_recommendations(source_label: str, destination_label: str) -> dict[str, Any]:
+def _samples(candidate):
+    # Midpoints of three equal-distance sections along the road geometry.
+    line = LineString(*candidate.coordinates, srid=4326)
+    line.transform(3857)
+    for fraction in (1/6, 1/2, 5/6):
+        point = line.interpolate_normalized(fraction)
+        point.transform(4326)
+        yield point.coords
+
+
+def _measure(job):
+    candidate, index, point = job
+    metrics = demo_metrics(candidate, index)
+    enrich_with_aqi(metrics, point)
+    enrich_with_traffic(metrics, point)
+    if index == 1:
+        enrich_with_weather(metrics, point)
+    return metrics
+
+
+def build_recommendations(source_label: str, destination_label: str, preferences=CRITERIA) -> dict[str, Any]:
     origin, destination = resolve_location(source_label), resolve_location(destination_label)
     candidates = generate_routes(origin, destination)
+    jobs = [(route, i, point) for route in candidates for i, point in enumerate(_samples(route))]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        readings = iter(list(pool.map(_measure, jobs)))
     predictor = NoisePredictor()
-    ranked: list[dict[str, Any]] = []
-    for index, candidate in enumerate(candidates):
-        midpoint = tuple(candidate.coordinates[len(candidate.coordinates) // 2])
-        metrics = enrich_with_traffic(enrich_with_aqi(enrich_with_weather(demo_metrics(candidate, index), midpoint), midpoint), midpoint)
-        noise = predictor.predict(metrics["traffic_score"], metrics["motorcycle_share"], metrics["bus_share"], metrics["speed_kph"], metrics["rain_probability"])
-        risk = calculate_risk(metrics["aqi_average"], noise.decibels, metrics["traffic_score"], metrics["weather_impact_score"])
-        ranked.append({"route": candidate, "metrics": metrics, "noise": noise, "risk": risk})
-    balanced = min(ranked, key=lambda item: item["risk"].total)
-    fastest = min(ranked, key=lambda item: item["route"].duration_minutes)
-    cleanest = min(ranked, key=lambda item: item["metrics"]["aqi_average"])
-    quietest = min(ranked, key=lambda item: item["noise"].decibels)
-    for item in ranked:
-        recommendations = []
-        if item is balanced: recommendations.append("Balanced EcoRoute")
-        if item is fastest: recommendations.append("Fastest Route")
-        if item is cleanest: recommendations.append("Cleanest Route")
-        if item is quietest: recommendations.append("Quietest Route")
-        item["recommendations"] = recommendations if len(ranked) > 1 else []
-    return {"source": {"label": source_label, "coordinates": [origin[1], origin[0]]}, "destination": {"label": destination_label, "coordinates": [destination[1], destination[0]]}, "routes": ranked}
+    ranked = []
+    for candidate in candidates:
+        samples = [next(readings) for _ in range(3)]
+        metrics = samples[1].copy()
+        estimates = ["noise"]
+        if not all(m.get("live_aqi") for m in samples):
+            estimates.append("aqi")
+        if not all("delay_per_km" in m for m in samples):
+            estimates.append("traffic")
+        if metrics["source"] != "openweathermap":
+            estimates.append("weather")
+        distance = candidate.distance_km
+        minutes = candidate.duration_minutes
+        delay = mean(m["delay_per_km"] * distance if "delay_per_km" in m
+                     else m["traffic_delay_minutes"] for m in samples)
+        predictions = [predictor.predict(m["traffic_score"], m["motorcycle_share"],
+                       m["bus_share"], m["speed_kph"], m["rain_probability"]) for m in samples]
+        # Equal section durations approximate travel times without segment timings.
+        energy = mean(10 ** (n.decibels / 10) for n in predictions)
+        noise = replace(predictions[1], decibels=round(10 * log10(energy), 1),
+                        summary="Estimated from three sections. Contributors describe the middle section.")
+        air = mean(m["aqi_average"] for m in samples)
+        traffic = round(mean(m["traffic_score"] for m in samples))
+        metrics.update(aqi_average=round(air), aqi_maximum=max(m["aqi_average"] for m in samples),
+                       traffic_score=traffic, traffic_delay_minutes=round(delay),
+                       traffic_level="Low" if traffic < 35 else "Moderate" if traffic < 60 else "Heavy" if traffic < 80 else "Severe",
+                       source="mixed-demo" if len(estimates) < 4 else "demo")
+        # Retained for old API consumers only. Never used for personalized ordering.
+        risk = calculate_risk(round(air), noise.decibels, traffic, metrics["weather_impact_score"])
+        ranked.append({"route": candidate, "metrics": metrics, "noise": noise, "risk": risk,
+                       "estimates": estimates,
+                       "raw": {"aqi": air * distance, "noise": energy * minutes,
+                               "traffic": delay, "time": minutes}})
+    rank(ranked, preferences)
+    return {"source": {"label": source_label, "coordinates": [origin[1], origin[0]]}, "destination": {"label": destination_label, "coordinates": [destination[1], destination[0]]}, "routes": ranked, "preferences": list(preferences)}
 
 
 @transaction.atomic
@@ -290,6 +339,6 @@ def persist_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
         EnvironmentalReading.objects.create(route=route, provider=metrics["source"], aqi_average=metrics["aqi_average"], aqi_maximum=metrics["aqi_maximum"], traffic_score=metrics["traffic_score"], traffic_level=metrics["traffic_level"], traffic_delay_minutes=metrics["traffic_delay_minutes"], temperature_c=metrics["temperature_c"], humidity_percent=metrics["humidity_percent"], wind_speed_kph=metrics["wind_speed_kph"], rain_probability=metrics["rain_probability"], weather_description=metrics["weather_description"], weather_impact_score=metrics["weather_impact_score"])
         prediction = NoisePrediction.objects.create(route=route, model_version=noise.model_version, predicted_db=noise.decibels, input_features={key: metrics[key] for key in ("traffic_score", "motorcycle_share", "bus_share", "speed_kph", "rain_probability")})
         SHAPExplanation.objects.create(prediction=prediction, contributors=noise.contributors, user_summary=noise.summary)
-        RouteScore.objects.create(route=route, aqi_score=risk.aqi, noise_score=risk.noise, traffic_score=risk.traffic, weather_score=risk.weather, environmental_risk_score=risk.total, category=risk.category, is_recommended="Balanced EcoRoute" in item["recommendations"])
-        serialized.append({"id": str(route.id), "name": candidate.name, "coordinates": candidate.coordinates, "distance_km": candidate.distance_km, "duration_minutes": candidate.duration_minutes, "road_segments": candidate.road_segments, "aqi": {"average": metrics["aqi_average"], "maximum": metrics["aqi_maximum"], "category": aqi_category(metrics["aqi_average"])}, "traffic": {"score": metrics["traffic_score"], "level": metrics["traffic_level"], "delay_minutes": metrics["traffic_delay_minutes"]}, "weather": {"temperature_c": metrics["temperature_c"], "humidity_percent": metrics["humidity_percent"], "wind_speed_kph": metrics["wind_speed_kph"], "rain_probability": metrics["rain_probability"], "description": metrics["weather_description"], "impact_score": metrics["weather_impact_score"]}, "noise": {"decibels": noise.decibels, "model_version": noise.model_version, "contributors": noise.contributors, "explanation": noise.summary}, "risk": asdict(risk), "recommendations": item["recommendations"]})
+        RouteScore.objects.create(route=route, aqi_score=risk.aqi, noise_score=risk.noise, traffic_score=risk.traffic, weather_score=risk.weather, environmental_risk_score=risk.total, category=risk.category, comparison=item["comparison"], is_recommended="Best match" in item["recommendations"])
+        serialized.append({"comparison": item["comparison"], "id": str(route.id), "name": candidate.name, "coordinates": candidate.coordinates, "distance_km": candidate.distance_km, "duration_minutes": candidate.duration_minutes, "road_segments": candidate.road_segments, "aqi": {"average": metrics["aqi_average"], "maximum": metrics["aqi_maximum"], "category": aqi_category(metrics["aqi_average"])}, "traffic": {"score": metrics["traffic_score"], "level": metrics["traffic_level"], "delay_minutes": metrics["traffic_delay_minutes"]}, "weather": {"temperature_c": metrics["temperature_c"], "humidity_percent": metrics["humidity_percent"], "wind_speed_kph": metrics["wind_speed_kph"], "rain_probability": metrics["rain_probability"], "description": metrics["weather_description"], "impact_score": metrics["weather_impact_score"]}, "noise": {"decibels": noise.decibels, "model_version": noise.model_version, "contributors": noise.contributors, "explanation": noise.summary}, "risk": asdict(risk), "recommendations": item["recommendations"]})
     return serialized

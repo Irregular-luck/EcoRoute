@@ -1,3 +1,9 @@
+const preferenceLabels = {
+  'aqi': 'Air quality',
+  'noise': 'Noise',
+  'traffic': 'Traffic'
+};
+
 class RouteResponse {
   const RouteResponse({
     required this.source,
@@ -46,6 +52,8 @@ class RouteInfo {
     required this.noise,
     required this.risk,
     required this.recommendations,
+    required this.contributions,
+    required this.estimates,
   });
   final String id;
   final String name;
@@ -59,7 +67,13 @@ class RouteInfo {
   final Risk risk;
   final List<String> recommendations;
 
-  bool get recommended => recommendations.contains('Balanced EcoRoute');
+  final Map<String, double> contributions;
+  final List<String> estimates;
+  double get cost => contributions.values.fold<double>(0, (a, b) => a + b);
+  String get costText => cost.toStringAsFixed(2);
+  String get priorities =>
+      contributions.keys.map((k) => preferenceLabels[k]).join(' + ');
+  bool get recommended => recommendations.contains('Best match');
   factory RouteInfo.fromJson(Map<String, dynamic> json) => RouteInfo(
         id: json['id'] as String,
         name: json['name'] as String,
@@ -77,6 +91,10 @@ class RouteInfo {
         weather: Weather.fromJson(json['weather'] as Map<String, dynamic>),
         noise: Noise.fromJson(json['noise'] as Map<String, dynamic>),
         risk: Risk.fromJson(json['risk'] as Map<String, dynamic>),
+        contributions:
+            (json['comparison']['contributions'] as Map<String, dynamic>)
+                .map((key, value) => MapEntry(key, (value as num).toDouble())),
+        estimates: (json['comparison']['estimates'] as List).cast<String>(),
         recommendations:
             (json['recommendations'] as List<dynamic>).cast<String>(),
       );

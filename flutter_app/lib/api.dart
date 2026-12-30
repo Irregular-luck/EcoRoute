@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:dio/dio.dart';
 
 import 'models.dart';
@@ -32,15 +33,20 @@ class EcoRouteApi {
   }
 
   Future<Response<Map<String, dynamic>>> _routes(
-      String source, String destination) {
+      String source, String destination, List<String> preferences) {
     return _client.post<Map<String, dynamic>>('/routes',
         options: Options(headers: {'Authorization': 'Bearer $_access'}),
-        data: {'source': source, 'destination': destination});
+        data: {
+          'source': source,
+          'destination': destination,
+          'preferences': preferences
+        });
   }
 
-  Future<RouteResponse> findRoutes(String source, String destination) async {
+  Future<RouteResponse> findRoutes(
+      String source, String destination, List<String> preferences) async {
     try {
-      final response = await _routes(source, destination);
+      final response = await _routes(source, destination, preferences);
       return RouteResponse.fromJson(response.data!);
     } on DioException catch (error) {
       if (error.response?.statusCode == 401) {
@@ -49,7 +55,7 @@ class EcoRouteApi {
               '/auth/token/refresh',
               data: {'refresh': _refresh});
           _access = tokens.data!['access'] as String;
-          final response = await _routes(source, destination);
+          final response = await _routes(source, destination, preferences);
           return RouteResponse.fromJson(response.data!);
         } on DioException catch (retry) {
           if (retry.response?.statusCode == 401) onExpired?.call();
@@ -62,13 +68,14 @@ class EcoRouteApi {
       }
       if (error.response == null &&
           const bool.fromEnvironment('USE_DEMO_DATA')) {
-        return _demoResponse(source, destination);
+        return _demoResponse(source, destination, preferences);
       }
       rethrow;
     }
   }
 
-  RouteResponse _demoResponse(String source, String destination) {
+  RouteResponse _demoResponse(
+      String source, String destination, List<String> preferences) {
     final start = Endpoint(
       label: source,
       coordinates: const [12.9716, 77.5946],
@@ -119,13 +126,24 @@ class EcoRouteApi {
             traffic,
             19,
           ),
+          // Median AQI-distance, sound energy and delay for the fixed demo trips.
+          contributions: {
+            for (final key in preferences)
+              key: (switch (key) {
+                    'aqi' => aqi * distance / (82 * 5.8),
+                    'noise' => mins * math.pow(10, (db - 69) / 10) / 19,
+                    _ => (traffic ~/ 10) / 4,
+                  }) /
+                  preferences.length,
+          },
+          estimates: const ['aqi', 'noise', 'traffic', 'weather'],
           recommendations: badges,
         );
     return RouteResponse(
       source: start,
       destination: end,
       isDemo: true,
-      routes: [
+      routes: <RouteInfo>[
         make(
           'a',
           'Route A',
@@ -151,7 +169,12 @@ class EcoRouteApi {
           35,
           60,
           31,
-          ['Balanced EcoRoute', 'Cleanest Route', 'Quietest Route'],
+          [
+            'Best match',
+            'Lowest AQI × distance',
+            'Lowest noise exposure',
+            'Least delay'
+          ],
           const [
             [77.5946, 12.9716],
             [77.612, 12.990],
@@ -163,7 +186,7 @@ class EcoRouteApi {
           [77.621, 12.954],
           [77.6408, 12.9784],
         ]),
-      ],
+      ]..sort((a, b) => a.cost.compareTo(b.cost)),
     );
   }
 }

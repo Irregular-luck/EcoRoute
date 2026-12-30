@@ -8,9 +8,9 @@ flowchart LR
   B --> E[Traffic provider]
   B --> F[OpenWeatherMap]
   B --> G[Noise LSTM + SHAP]
-  D --> H[Environmental risk engine]
+  D --> H[Personalized ranking]
   E --> H
-  F --> H
+  F --> A
   G --> H
   H --> I[(PostgreSQL + PostGIS)]
   H --> B
@@ -20,13 +20,17 @@ flowchart LR
 
 The API owns provider-specific adaptation, validates route input, records the sampled inputs and outputs, and returns ranked routes in a mobile-friendly response. Provider calls must be cached by coordinate/time bucket in production to respect quotas.
 
-## Environmental score
+## Personalized route cost
 
-All components are normalized to 0–100 before the final score:
+The app ranks up to three OSRM candidates. It samples the middle of each third of the projected road line. Each sample represents one third of total distance and one third of travel time. These are approximations. The raw criteria are:
 
-`risk = 0.35 × AQI + 0.25 × noise + 0.25 × traffic + 0.15 × weather`
+- Air quality uses mean sampled AQI times route kilometres.
+- Noise uses route minutes times the mean of `10^(predicted dB / 10)`. This is an uncalibrated energy proxy.
+- Traffic uses route kilometres times mean estimated delay per kilometre. For valid speed readings this is `60 × max(0, 1/currentSpeed - 1/freeFlowSpeed)` in minutes per kilometre.
 
-Scores of 0–30 are Safe, 31–60 Moderate, and 61–100 High Risk. Lower is better.
+Divide each criterion by its median across the candidate routes. For a zero median use the maximum, or 1 if all candidates have zero cost. Average only the selected normalized values. Lower cost wins within that search. Equal costs keep their original order. No best-match label is assigned if all costs are equal.
+
+This adapts [Funke and Storandt (2015), section 1](https://ad-publications.cs.uni-freiburg.de/GIS_personal_FS_2015.pdf) and [Salanova Grau et al. (2026), equations 2–3](https://doi.org/10.3390/smartcities9020024). The selected criteria, equal weights, candidate-level medians and sampling scheme are EcoRoute design choices. Scores are relative and cannot quantify health risk. Noise uses simulated inputs. Missing provider readings use demo estimates. See each route's `comparison.estimates`. The old risk fields and aggregate endpoint remain for compatibility and do not determine rankings.
 
 ## Data model
 

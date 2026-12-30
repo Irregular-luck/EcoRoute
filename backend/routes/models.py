@@ -63,6 +63,7 @@ class RouteScore(models.Model):
     weather_score = models.PositiveSmallIntegerField()
     environmental_risk_score = models.PositiveSmallIntegerField()
     category = models.CharField(max_length=16)
+    comparison = models.JSONField(default=dict)
     is_recommended = models.BooleanField(default=False)
 
 
