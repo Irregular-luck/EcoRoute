@@ -16,7 +16,7 @@ from django.contrib.gis.geos import LineString, Point
 from django.db import transaction
 
 from .models import EnvironmentalReading, NoisePrediction, Route, RouteScore, RouteSearch, SHAPExplanation
-from .noise import NoisePredictor
+from .noise import NoisePredictor, regional_noise
 from .risk import calculate_risk
 
 KNOWN_LOCATIONS = {
@@ -120,7 +120,7 @@ def _edges(coords):
     return edges, length
 
 
-def generate_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+def generate_osrm_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
     candidates, paths = [], []
     baseline = None
     start = monotonic()
@@ -180,6 +180,57 @@ def generate_routes(origin: tuple[float, float], destination: tuple[float, float
         except (requests.RequestException, ValueError, AttributeError, TypeError):
             break
     return candidates
+
+
+def generate_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+    tomtom_candidates = generate_tomtom_routes(origin, destination)
+    if len(tomtom_candidates) >= 2:
+        return tomtom_candidates
+    try:
+        alternatives = generate_osrm_routes(origin, destination)
+    except RoutingUnavailable:
+        if tomtom_candidates:
+            return tomtom_candidates
+        raise
+    return alternatives if len(alternatives) > len(tomtom_candidates) else tomtom_candidates
+
+
+def generate_tomtom_routes(origin: tuple[float, float], destination: tuple[float, float]) -> list[Candidate]:
+    if not settings.TRAFFIC_API_KEY:
+        return []
+    try:
+        locations = f"{origin[1]},{origin[0]}:{destination[1]},{destination[0]}"
+        response = requests.get(
+            f"https://api.tomtom.com/routing/1/calculateRoute/{locations}/json",
+            params={
+                "key": settings.TRAFFIC_API_KEY,
+                "traffic": "true",
+                "travelMode": "car",
+                "routeType": "fastest",
+                "maxAlternatives": 2,
+            },
+            timeout=25,
+        )
+        response.raise_for_status()
+        candidates = []
+        for index, route in enumerate(response.json().get("routes", [])[:3]):
+            points = [
+                [point["longitude"], point["latitude"]]
+                for leg in route.get("legs", [])
+                for point in leg.get("points", [])
+            ]
+            summary = route["summary"]
+            if len(points) >= 2:
+                candidates.append(Candidate(
+                    f"Route {chr(65 + index)}",
+                    points,
+                    round(summary["lengthInMeters"] / 1000, 1),
+                    max(1, round(summary["travelTimeInSeconds"] / 60)),
+                    ["road"],
+                ))
+        return candidates
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return []
 
 
 def demo_metrics(candidate: Candidate, index: int) -> dict[str, Any]:
@@ -292,7 +343,7 @@ def build_recommendations(source_label: str, destination_label: str, preferences
     for candidate in candidates:
         samples = [next(readings) for _ in range(3)]
         metrics = samples[1].copy()
-        estimates = ["noise"]
+        estimates = []
         if not all(m.get("live_aqi") for m in samples):
             estimates.append("aqi")
         if not all("delay_per_km" in m for m in samples):
@@ -303,18 +354,27 @@ def build_recommendations(source_label: str, destination_label: str, preferences
         minutes = candidate.duration_minutes
         delay = mean(m["delay_per_km"] * distance if "delay_per_km" in m
                      else m["traffic_delay_minutes"] for m in samples)
-        predictions = [predictor.predict(m["traffic_score"], m["motorcycle_share"],
-                       m["bus_share"], m["speed_kph"], m["rain_probability"]) for m in samples]
-        # Equal section durations approximate travel times without segment timings.
-        energy = mean(10 ** (n.decibels / 10) for n in predictions)
-        noise = replace(predictions[1], decibels=round(10 * log10(energy), 1),
-                        summary="Estimated from three sections. Contributors describe the middle section.")
+        noise = regional_noise(candidate.coordinates)
+        if noise is not None:
+            energy = 10 ** (noise.decibels / 10)
+        else:
+            estimates.append("noise")
+            predictions = [
+                predictor.predict(m["traffic_score"], m["motorcycle_share"], m["bus_share"],
+                                  m["speed_kph"], m["rain_probability"])
+                for m in samples
+            ]
+            # Equal section durations approximate travel times without segment timings.
+            energy = mean(10 ** (n.decibels / 10) for n in predictions)
+            noise = replace(predictions[1], decibels=round(10 * log10(energy), 1),
+                            summary="No regional forecast available. Estimated from three sections "
+                                    "using simulated inputs.")
         air = mean(m["aqi_average"] for m in samples)
         traffic = round(mean(m["traffic_score"] for m in samples))
         metrics.update(aqi_average=round(air), aqi_maximum=max(m["aqi_average"] for m in samples),
                        traffic_score=traffic, traffic_delay_minutes=round(delay),
                        traffic_level="Low" if traffic < 35 else "Moderate" if traffic < 60 else "Heavy" if traffic < 80 else "Severe",
-                       source="mixed-demo" if len(estimates) < 4 else "demo")
+                       source="providers" if not estimates else "demo" if len(estimates) == 4 else "mixed-demo")
         # Retained for old API consumers only. Never used for personalized ordering.
         risk = calculate_risk(round(air), noise.decibels, traffic, metrics["weather_impact_score"])
         ranked.append({"route": candidate, "metrics": metrics, "noise": noise, "risk": risk,
@@ -337,7 +397,7 @@ def persist_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
         candidate, metrics, noise, risk = item["route"], item["metrics"], item["noise"], item["risk"]
         route = Route.objects.create(search=search, name=candidate.name, geometry=LineString(*candidate.coordinates), distance_km=candidate.distance_km, duration_minutes=candidate.duration_minutes, road_segments=candidate.road_segments)
         EnvironmentalReading.objects.create(route=route, provider=metrics["source"], aqi_average=metrics["aqi_average"], aqi_maximum=metrics["aqi_maximum"], traffic_score=metrics["traffic_score"], traffic_level=metrics["traffic_level"], traffic_delay_minutes=metrics["traffic_delay_minutes"], temperature_c=metrics["temperature_c"], humidity_percent=metrics["humidity_percent"], wind_speed_kph=metrics["wind_speed_kph"], rain_probability=metrics["rain_probability"], weather_description=metrics["weather_description"], weather_impact_score=metrics["weather_impact_score"])
-        prediction = NoisePrediction.objects.create(route=route, model_version=noise.model_version, predicted_db=noise.decibels, input_features={key: metrics[key] for key in ("traffic_score", "motorcycle_share", "bus_share", "speed_kph", "rain_probability")})
+        prediction = NoisePrediction.objects.create(route=route, model_version=noise.model_version, predicted_db=noise.decibels, input_features=noise.inputs or {key: metrics[key] for key in ("traffic_score", "motorcycle_share", "bus_share", "speed_kph", "rain_probability")})
         SHAPExplanation.objects.create(prediction=prediction, contributors=noise.contributors, user_summary=noise.summary)
         RouteScore.objects.create(route=route, aqi_score=risk.aqi, noise_score=risk.noise, traffic_score=risk.traffic, weather_score=risk.weather, environmental_risk_score=risk.total, category=risk.category, comparison=item["comparison"], is_recommended="Best match" in item["recommendations"])
         serialized.append({"comparison": item["comparison"], "id": str(route.id), "name": candidate.name, "coordinates": candidate.coordinates, "distance_km": candidate.distance_km, "duration_minutes": candidate.duration_minutes, "road_segments": candidate.road_segments, "aqi": {"average": metrics["aqi_average"], "maximum": metrics["aqi_maximum"], "category": aqi_category(metrics["aqi_average"])}, "traffic": {"score": metrics["traffic_score"], "level": metrics["traffic_level"], "delay_minutes": metrics["traffic_delay_minutes"]}, "weather": {"temperature_c": metrics["temperature_c"], "humidity_percent": metrics["humidity_percent"], "wind_speed_kph": metrics["wind_speed_kph"], "rain_probability": metrics["rain_probability"], "description": metrics["weather_description"], "impact_score": metrics["weather_impact_score"]}, "noise": {"decibels": noise.decibels, "model_version": noise.model_version, "contributors": noise.contributors, "explanation": noise.summary}, "risk": asdict(risk), "recommendations": item["recommendations"]})

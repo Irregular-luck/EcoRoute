@@ -25,6 +25,8 @@ def rank(routes, preferences):
     for key, label in [("cost", "Best match"), ("time", "Fastest"),
                        ("aqi", "Lowest AQI × distance"), ("noise", "Lowest noise exposure"),
                        ("traffic", "Least delay")]:
+        if key == "noise" and any("noise" in entry["estimates"] for entry in routes):
+            continue
         values = [entry["comparison"]["cost"] if key == "cost" else entry["raw"][key]
                   for entry in routes]
         low = min(values)

@@ -6,6 +6,7 @@ from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from .preferences import CRITERIA, rank
+from .noise import NoiseResult
 from .services import Candidate
 
 
@@ -31,6 +32,22 @@ class PreferenceTests(APITestCase):
                     terms = route["comparison"]["contributions"]
                     self.assertEqual(set(keys), set(terms))
                     self.assertAlmostEqual(sum(terms.values()), route["comparison"]["cost"])
+
+    @patch("routes.services.generate_routes")
+    @patch("routes.services.regional_noise")
+    def test_station_forecast_and_demo_fallback(self, forecast, generate):
+        generate.return_value = [
+            Candidate("A", [[77.59, 12.97], [77.64, 12.98]], 6, 20, []),
+            Candidate("B", [[77.59, 12.97], [77.64, 12.99]], 7, 20, []),
+        ]
+        forecast.side_effect = [NoiseResult(40, "blr-ridge-test", [], "Forecast", {"month": "2026-12"}), None]
+        response = self.client.post("/api/routes", dict(self.trip, preferences=["noise"]), format="json")
+        first, second = response.data["routes"]
+        self.assertEqual(first["noise"]["model_version"], "blr-ridge-test")
+        self.assertNotIn("noise", first["comparison"]["estimates"])
+        self.assertIn("noise", second["comparison"]["estimates"])
+        self.assertIn("Best match", first["recommendations"])
+        self.assertNotIn("Lowest noise exposure", first["recommendations"])
 
     def test_invalid(self):
         for keys in [[], ["weather"], ["noise", "noise"]]:

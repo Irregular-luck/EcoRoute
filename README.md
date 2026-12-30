@@ -6,14 +6,14 @@ EcoRoute compares driving routes using any combination of air quality, predicted
 
 - Flutter Material 3 client with dark mode, route form, results, interactive map, and analytics.
 - Django REST API backed by PostgreSQL/PostGIS.
-- Provider boundaries for OSRM, OpenAQ/WAQI, traffic, and OpenWeatherMap.
+- Provider boundaries for TomTom/OSRM routing, OpenAQ/WAQI, traffic, and OpenWeatherMap.
 - Noise-prediction adapter with a deployable TensorFlow LSTM model hook and an explainable safe fallback for development.
 - [Personalized ranking](docs/architecture.md) with equal weights for selected priorities and a cost breakdown per route.
 - Docker Compose environment for API, PostGIS, Redis, and Celery worker.
 
 ## Quick start
 
-1. Copy `.env.example` to `.env`, add provider keys when available, and set `GEOCODER_USER_AGENT` to identify your app and contact email. The API uses OpenStreetMap Nominatim to convert place names to coordinates.
+1. Copy `.env.example` to `.env`, add provider keys when available, and set `GEOCODER_USER_AGENT` to identify your app and contact email. The API uses OpenStreetMap Nominatim to convert place names to coordinates; a `TRAFFIC_API_KEY` with TomTom Routing access enables up to three real road-route alternatives.
 2. Run `docker compose up --build`.
 3. Run the client:
 
