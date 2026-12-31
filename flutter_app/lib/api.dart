@@ -20,9 +20,14 @@ class EcoRouteApi {
   String? _access;
   void Function()? onExpired;
 
-  Future<void> register(String email, String password) async {
-    await _client
-        .post('/auth/register', data: {'email': email, 'password': password});
+  Future<void> register(String email, String password, String username,
+      String confirmation) async {
+    await _client.post('/auth/register', data: {
+      'email': email,
+      'password': password,
+      'username': username,
+      'confirm_password': confirmation
+    });
   }
 
   Future<void> login(String email, String password) async {
@@ -30,38 +35,65 @@ class EcoRouteApi {
         data: {'username': email.trim().toLowerCase(), 'password': password});
     _refresh = response.data!['refresh'] as String;
     _access = response.data!['access'] as String;
+    await loadAccount();
   }
 
-  Future<Response<Map<String, dynamic>>> _routes(
-      String source, String destination, List<String> preferences) {
-    return _client.post<Map<String, dynamic>>('/routes',
-        options: Options(headers: {'Authorization': 'Bearer $_access'}),
-        data: {
-          'source': source,
-          'destination': destination,
-          'preferences': preferences
-        });
+  Map<String, dynamic> profile = {};
+  final Set<String> favourites = {};
+  Future<void> loadAccount([Map<String, dynamic>? changes]) async {
+    profile = await request('/me',
+        method: changes == null ? 'GET' : 'PATCH', data: changes);
+    favourites
+      ..clear()
+      ..addAll((profile['favourites'] as List).cast<String>());
+  }
+
+  Future<dynamic> request(String path,
+      {String method = 'GET', Map<String, dynamic>? data}) async {
+    Future<dynamic> send() async => (await _client.request(path,
+            data: data,
+            options: Options(
+                method: method, headers: {'Authorization': 'Bearer $_access'})))
+        .data;
+    try {
+      return await send();
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 401) rethrow;
+      try {
+        final tokens = await _client.post<Map<String, dynamic>>(
+            '/auth/token/refresh',
+            data: {'refresh': _refresh});
+        _access = tokens.data!['access'] as String;
+        return await send();
+      } on DioException catch (retry) {
+        if (retry.response?.statusCode == 401) onExpired?.call();
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> favourite(String id, bool save, {String? nickname}) async {
+    await request('/me/favourites/$id',
+        method: save ? 'PUT' : 'DELETE',
+        data: nickname == null ? null : {'nickname': nickname});
+    if (save) {
+      favourites.add(id);
+    } else {
+      favourites.remove(id);
+    }
   }
 
   Future<RouteResponse> findRoutes(
       String source, String destination, List<String> preferences) async {
     try {
-      final response = await _routes(source, destination, preferences);
-      return RouteResponse.fromJson(response.data!);
+      return RouteResponse.fromJson(await request('/routes',
+          method: 'POST',
+          data: {
+            'source': source,
+            'destination': destination,
+            'preferences': preferences
+          }));
     } on DioException catch (error) {
-      if (error.response?.statusCode == 401) {
-        try {
-          final tokens = await _client.post<Map<String, dynamic>>(
-              '/auth/token/refresh',
-              data: {'refresh': _refresh});
-          _access = tokens.data!['access'] as String;
-          final response = await _routes(source, destination, preferences);
-          return RouteResponse.fromJson(response.data!);
-        } on DioException catch (retry) {
-          if (retry.response?.statusCode == 401) onExpired?.call();
-          rethrow;
-        }
-      }
       final body = error.response?.data;
       if (body is Map && body['detail'] is String) {
         throw Exception(body['detail']);

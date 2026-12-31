@@ -1,4 +1,4 @@
-import 'package:fl_chart/fl_chart.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'api.dart';
 import 'auth_screen.dart';
 import 'models.dart';
+part 'account.dart';
 
 const _primaryTileUrl = String.fromEnvironment(
   'MAP_TILE_URL',
@@ -74,6 +75,7 @@ class EcoRouteApp extends StatelessWidget {
             onLogin: (api) {
               api.onExpired = () {
                 if (ref.read(sessionProvider) == api) {
+                  Navigator.of(context).popUntil((r) => r.isFirst);
                   ref.read(sessionProvider.notifier).state = null;
                 }
               };
@@ -96,6 +98,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _destination = TextEditingController(text: 'Indiranagar');
   final _preferences = preferenceLabels.keys.toSet();
   bool _openingResult = false;
+  late final EcoRouteApi api;
+  @override
+  void initState() {
+    super.initState();
+    api = ref.read(sessionProvider)!;
+    applyDefaults();
+  }
+
+  void applyDefaults() {
+    final saved = api.profile['preferences'];
+    if (saved is List && saved.isNotEmpty)
+      _preferences
+        ..clear()
+        ..addAll(saved.cast<String>());
+  }
+
+  Future<void> openAccount(int tab) async {
+    final old = api.profile['preferences']?.toString();
+    final trip = await Navigator.push<Map>(context,
+        MaterialPageRoute(builder: (_) => _Account(api: api, tab: tab)));
+    if (!mounted) return;
+    setState(() {
+      if (old != api.profile['preferences']?.toString()) applyDefaults();
+      if (trip != null) {
+        if (trip['source_label'] != null) _source.text = trip['source_label'];
+        if (trip['destination_label'] != null)
+          _destination.text = trip['destination_label'];
+      }
+    });
+    if (trip?['source_label'] != null && trip?['destination_label'] != null) {
+      await ref
+          .read(routeSearchProvider.notifier)
+          .find(_source.text, _destination.text, _preferences.toList());
+    }
+  }
 
   @override
   void dispose() {
@@ -121,7 +158,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
       next.whenOrNull(
         error: (error, _) => ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not analyse routes: $error')),
+          SnackBar(
+              content: Text(error is DioException || error is! Exception
+                  ? 'Couldn’t load routes. Check your connection and try again.'
+                  : error.toString().replaceFirst('Exception: ', ''))),
         ),
       );
     });
@@ -129,7 +169,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('EcoRoute'),
+        title: Row(children: [
+          Icon(Icons.eco_rounded, color: colors.primary),
+          const SizedBox(width: 8),
+          const Text('EcoRoute')
+        ]),
         actions: [
           IconButton(
             tooltip: 'Log out',
@@ -145,13 +189,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               applicationVersion: '1.0.0',
               children: const [
                 Text(
-                  'Healthier journeys, informed by air, noise, traffic and weather.',
+                  'Compare driving routes by air quality, noise and traffic delay.',
                 ),
               ],
             ),
           ),
         ],
       ),
+      bottomNavigationBar: _tabs(0, (index) {
+        if (index != 0 && !loading) openAccount(index);
+      }),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -159,33 +206,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(Icons.eco_rounded, size: 52, color: colors.primary),
-                      const SizedBox(height: 14),
-                      Text(
-                        'A healthier way to move.',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Compare route exposure to air pollution, traffic, weather and predicted noise before you leave.',
-                        style: Theme.of(context).textTheme.bodyLarge,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 28),
+                if ((api.profile['username'] ?? '').isNotEmpty)
+                  Text('Hello, ${api.profile["username"]}',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(color: colors.primary)),
+                Text('Where are you going?',
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 24),
+                if ((api.profile['locations'] as List? ?? []).isNotEmpty)
+                  Wrap(spacing: 8, children: [
+                    for (final place in api.profile['locations'])
+                      ActionChip(
+                          avatar: const Icon(Icons.place_outlined),
+                          label: Text(place['label']),
+                          onPressed: () => _destination.text = place['address'])
+                  ]),
                 _LocationField(
                   controller: _source,
                   label: 'From',
@@ -215,7 +255,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   label: const Text('Use current location'),
                 ),
                 const SizedBox(height: 12),
-                Text('Prioritize',
+                Text('What matters to you?',
                     style: Theme.of(context).textTheme.titleMedium),
                 Wrap(spacing: 8, children: [
                   for (final entry in preferenceLabels.entries)
@@ -236,7 +276,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Text(
                     _preferences.isEmpty
                         ? 'Select at least one priority.'
-                        : 'Each selected priority has equal weight.',
+                        : 'Choose one or more.',
                     style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 16),
                 FilledButton.icon(
@@ -245,23 +285,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                   onPressed: loading || _preferences.isEmpty
                       ? null
-                      : () => ref.read(routeSearchProvider.notifier).find(
-                            _source.text.trim(),
-                            _destination.text.trim(),
-                            _preferences.toList(),
-                          ),
+                      : () {
+                          FocusScope.of(context).unfocus();
+                          final start = _source.text.trim();
+                          final end = _destination.text.trim();
+                          if (start.isEmpty ||
+                              end.isEmpty ||
+                              start.toLowerCase() == end.toLowerCase()) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                    content: Text(
+                                        'Enter two different locations.')));
+                            return;
+                          }
+                          ref
+                              .read(routeSearchProvider.notifier)
+                              .find(start, end, _preferences.toList());
+                        },
                   icon: loading
                       ? const SizedBox.square(
                           dimension: 20,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.auto_awesome),
+                      : const Icon(Icons.route_outlined),
                   label: Text(
-                    loading ? 'Analysing environment…' : 'Find EcoRoute',
+                    loading ? 'Finding routes…' : 'Find EcoRoute',
                   ),
                 ),
-                const SizedBox(height: 20),
-                const _MetricLegend(),
               ],
             ),
           ),
@@ -331,302 +381,258 @@ class _LocationField extends StatelessWidget {
       );
 }
 
-class _MetricLegend extends StatelessWidget {
-  const _MetricLegend();
-  @override
-  Widget build(BuildContext context) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              const Icon(Icons.shield_outlined),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Compare AQI × distance, estimated noise over time and traffic delay. Weather is shown for context.',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-}
-
 class ResultsScreen extends StatelessWidget {
   const ResultsScreen({super.key, required this.result});
   final RouteResponse result;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: const Text('Route recommendations'),
-          actions: [
-            IconButton(
-              tooltip: 'Analytics',
-              icon: const Icon(Icons.insights_outlined),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                    builder: (_) => AnalyticsScreen(result: result)),
-              ),
-            ),
-          ],
-        ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(result.routes.first.priorities,
-                style: Theme.of(context).textTheme.titleMedium),
-            const Text(
-                'Lower cost is better for this search. Values are relative, not percentages.'),
-            const SizedBox(height: 8),
-            if (result.isDemo) const _DemoNotice(),
-            if (result.routes.length == 1)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text(
-                    'Only one distinct driving route was found. No comparison is available.'),
-              ),
-            Text(
-              '${result.source.label}  →  ${result.destination.label}',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 12),
-            ...result.routes.map(
-              (route) => _RouteCard(
-                route: route,
-                allRoutes: result.routes,
-                source: result.source,
-                destination: result.destination,
-              ),
-            ),
-          ],
-        ),
-      );
-}
-
-class _DemoNotice extends StatelessWidget {
-  const _DemoNotice();
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: MaterialBanner(
-          content: const Text(
-            'Offline example with sample routes and readings.',
-          ),
-          actions: [TextButton(onPressed: () {}, child: const Text('OK'))],
-        ),
-      );
-}
-
-class _RouteCard extends StatelessWidget {
-  const _RouteCard({
-    required this.route,
-    required this.allRoutes,
-    required this.source,
-    required this.destination,
-  });
-  final RouteInfo route;
-  final List<RouteInfo> allRoutes;
-  final Endpoint source;
-  final Endpoint destination;
-
-  @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 14),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          ListTile(
-            tileColor: route.recommended
-                ? Theme.of(context).colorScheme.primaryContainer
-                : null,
-            title: Text(
-                route.recommended ? '${route.name} · Best match' : route.name,
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(
-              '${route.distanceKm.toStringAsFixed(1)} km  •  ${route.durationMinutes} min  •  ${route.traffic.delayMinutes} min delay',
-            ),
-            trailing: _CostBadge(score: route.costText, color: color),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: _Fact(
-                        icon: Icons.air,
-                        label: 'AQI',
-                        value: '${route.aqi.average}',
-                      ),
-                    ),
-                    Expanded(
-                      child: _Fact(
-                        icon: Icons.volume_up_outlined,
-                        label: 'Noise',
-                        value: '${route.noise.decibels.toStringAsFixed(0)} dB',
-                      ),
-                    ),
-                    Expanded(
-                      child: _Fact(
-                        icon: Icons.cloud_outlined,
-                        label: 'Weather',
-                        value:
-                            '${route.weather.temperature.toStringAsFixed(0)}°C',
-                      ),
-                    ),
-                  ],
-                ),
-                if (route.estimates.isNotEmpty)
-                  Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                          'Uses simulated inputs for ${route.estimates.map((k) => preferenceLabels[k] ?? k).join(', ')}.',
-                          style: Theme.of(context).textTheme.bodySmall)),
-                if (route.recommendations.isNotEmpty)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Wrap(
-                      spacing: 6,
-                      children: route.recommendations
-                          .where((label) => label != 'Best match')
-                          .map((label) => Chip(label: Text(label)))
-                          .toList(),
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    route.noise.explanation,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.map_outlined),
-                        label: const Text('View on map'),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => EcoMapScreen(
-                              routes: allRoutes,
-                              source: source,
-                              destination: destination,
-                              selected: route,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filledTonal(
-                      tooltip: 'Route details',
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () => _showDetails(context, route),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+    final theme = Theme.of(context);
+    final multiple = result.routes.length > 1;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Routes'), actions: [
+        if (multiple)
+          TextButton.icon(
+            icon: const Icon(Icons.compare_arrows),
+            label: const Text('Compare'),
+            onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => AnalyticsScreen(result: result))),
+          )
+      ]),
+      body: SafeArea(
+          child: Center(
+              child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: [
+              Text('${result.source.label} → ${result.destination.label}',
+                  style: theme.textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              Text(result.routes.first.priorities,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+              if (result.isDemo)
+                const Text('Offline preview with sample routes.'),
+              if (!multiple) const Text('Only one driving route found.'),
+              const SizedBox(height: 16),
+              for (final route in result.routes)
+                _RouteCard(route: route, result: result),
+            ]),
+      ))),
     );
   }
 }
 
-void _showDetails(
-  BuildContext context,
-  RouteInfo route,
-) =>
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (_) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${route.name} · Environmental profile',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 16),
-            Text('Relative cost · ${route.costText}',
-                style: Theme.of(context).textTheme.titleMedium),
-            for (final term in route.contributions.entries)
-              Text(
-                  '${preferenceLabels[term.key]} · ${term.value.toStringAsFixed(3)}'),
-            const Divider(),
-            Text('Noise estimate',
-                style: Theme.of(context).textTheme.titleMedium),
-            Text(route.noise.explanation),
-            ...route.noise.contributors.map(
-              (c) => ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  c.impactDb >= 0
-                      ? Icons.add_circle_outline
-                      : Icons.remove_circle_outline,
-                ),
-                title: Text(c.feature),
-                trailing: Text(
-                  '${c.impactDb >= 0 ? '+' : ''}${c.impactDb.toStringAsFixed(1)} dB',
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+const _labels = {
+  ...preferenceLabels,
+  'weather': 'Weather',
+  'time': 'Travel time'
+};
+const _icons = {
+  'aqi': Icons.air,
+  'traffic': Icons.traffic_outlined,
+  'noise': Icons.volume_up_outlined,
+  'weather': Icons.wb_sunny_outlined,
+  'time': Icons.schedule
+};
 
-class _Fact extends StatelessWidget {
-  const _Fact({required this.icon, required this.label, required this.value});
-  final IconData icon;
-  final String label;
-  final String value;
-  @override
-  Widget build(BuildContext context) => Row(
-        children: [
-          Icon(icon, size: 18),
-          const SizedBox(width: 4),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
-              Text(label, style: Theme.of(context).textTheme.labelSmall),
-            ],
-          ),
-        ],
-      );
+String _reading(RouteInfo route, String key) => switch (key) {
+      'time' => '${route.durationMinutes} min',
+      'aqi' => '${route.aqi.average} AQI',
+      'traffic' => '${route.traffic.delayMinutes} min delay',
+      'noise' => '${route.noise.decibels.round()} dB',
+      'weather' => '${route.weather.temperature.round()}°C',
+      _ => throw ArgumentError.value(key),
+    };
+
+String _sourceLabel(RouteInfo route, String key) {
+  if (route.estimates.contains(key)) return 'Sample data';
+  if (key == 'noise') return 'Forecast';
+  return '';
 }
 
-class _CostBadge extends StatelessWidget {
-  const _CostBadge({required this.score, required this.color});
-  final String score;
-  final Color color;
+class _RouteCard extends StatelessWidget {
+  const _RouteCard({required this.route, required this.result});
+  final RouteInfo route;
+  final RouteResponse result;
+
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withOpacity(.15),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          '$score\nCost',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: color, fontWeight: FontWeight.bold),
-        ),
-      );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final best = route.recommended;
+    final fastest = route.recommendations.contains('Fastest') ||
+        route.recommendations.contains('Fastest Route');
+    final keys = preferenceLabels.keys.where(route.contributions.containsKey);
+    final simulated = keys.any(route.estimates.contains);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      elevation: 0,
+      color: best
+          ? colors.primaryContainer.withOpacity(.32)
+          : colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side:
+              BorderSide(color: best ? colors.primary : colors.outlineVariant)),
+      child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 6,
+                  children: [
+                    if (!result.isDemo)
+                      _Heart(key: ValueKey(route.id), id: route.id),
+                    Text(route.name,
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.bold)),
+                    if (best || fastest)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                            color: best
+                                ? colors.primary
+                                : colors.secondaryContainer,
+                            borderRadius: BorderRadius.circular(20)),
+                        child: Text(
+                            best
+                                ? (simulated
+                                    ? 'Best match · sample data'
+                                    : 'Best match')
+                                : 'Fastest',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                                color: best
+                                    ? colors.onPrimary
+                                    : colors.onSecondaryContainer)),
+                      ),
+                  ]),
+              const SizedBox(height: 8),
+              Wrap(
+                  spacing: 14,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(_reading(route, 'time'),
+                        style: theme.textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.bold)),
+                    Text('${route.distanceKm.toStringAsFixed(1)} km',
+                        style: theme.textTheme.titleMedium),
+                  ]),
+              const Divider(height: 24),
+              for (final key in keys) _ReadingRow(route: route, metric: key),
+              const SizedBox(height: 12),
+              Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  children: [
+                    TextButton(
+                        onPressed: () => _showDetails(context, route),
+                        child: const Text('Details')),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.map_outlined, size: 18),
+                      label: const Text('View on map'),
+                      onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => EcoMapScreen(
+                                  routes: result.routes,
+                                  source: result.source,
+                                  destination: result.destination,
+                                  selected: route))),
+                    ),
+                  ]),
+            ],
+          )),
+    );
+  }
+}
+
+class _ReadingRow extends StatelessWidget {
+  const _ReadingRow({required this.route, required this.metric});
+  final RouteInfo route;
+  final String metric;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final source = _sourceLabel(route, metric);
+    return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(children: [
+          Icon(_icons[metric],
+              size: 19, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(child: Text(_labels[metric]!)),
+          const SizedBox(width: 6),
+          Expanded(
+              child:
+                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text(_reading(route, metric),
+                textAlign: TextAlign.end, style: theme.textTheme.titleSmall),
+            if (source.isNotEmpty)
+              Text(source,
+                  style: theme.textTheme.labelSmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          ])),
+        ]));
+  }
+}
+
+void _showDetails(BuildContext context, RouteInfo route) {
+  final theme = Theme.of(context);
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 36),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${route.name} details', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 12),
+            for (final metric in _labels.keys)
+              _ReadingRow(route: route, metric: metric),
+            const Divider(height: 28),
+            Text('How routes are compared', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 6),
+            const Text(
+                'Your choices count equally. Air quality takes distance into account. Noise includes time on the road. Traffic compares minutes of delay.'),
+            if (route.estimates.isNotEmpty)
+              const Padding(
+                  padding: EdgeInsets.only(top: 10),
+                  child: Text(
+                      'Sample data fills gaps in available readings and may affect the ranking.')),
+            if (!route.estimates.contains('noise'))
+              const Padding(
+                  padding: EdgeInsets.only(top: 10),
+                  child: Text(
+                      'Noise is a monthly forecast based on nearby monitoring stations.')),
+            ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Score breakdown'),
+                children: [
+                  for (final term in route.contributions.entries)
+                    ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_labels[term.key]!),
+                        trailing: Text(term.value.toStringAsFixed(3))),
+                  Text(
+                      'Total ${route.costText} · Lower scores rank first for this trip.'),
+                ]),
+          ],
+        )),
+  );
 }
 
 class EcoMapScreen extends StatefulWidget {
@@ -646,7 +652,7 @@ class EcoMapScreen extends StatefulWidget {
   State<EcoMapScreen> createState() => _EcoMapScreenState();
 }
 
-enum MapLayer { routes, aqi, traffic, noise, cost }
+enum MapLayer { routes, aqi, traffic, noise }
 
 class _EcoMapScreenState extends State<EcoMapScreen> {
   late RouteInfo _selected = widget.selected;
@@ -654,16 +660,20 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final center = LatLng(
-      widget.source.coordinates[0],
-      widget.source.coordinates[1],
-    );
+    final points = widget.routes
+        .expand((r) => r.coordinates)
+        .map((p) => LatLng(p[1], p[0]))
+        .toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Environmental map')),
+      appBar: AppBar(title: const Text('Route map')),
       body: Stack(
         children: [
           FlutterMap(
-            options: MapOptions(initialCenter: center, initialZoom: 13),
+            options: MapOptions(
+                initialCameraFit: CameraFit.bounds(
+                    bounds: LatLngBounds.fromPoints(points),
+                    padding: const EdgeInsets.fromLTRB(38, 90, 38, 174),
+                    maxZoom: 16)),
             children: [
               TileLayer(
                 urlTemplate: _primaryTileUrl,
@@ -731,11 +741,6 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
                     icon: Icon(Icons.volume_up),
                     label: Text('Noise'),
                   ),
-                  ButtonSegment(
-                    value: MapLayer.cost,
-                    icon: Icon(Icons.shield),
-                    label: Text('Cost'),
-                  ),
                 ],
                 selected: {_layer},
                 onSelectionChanged: (value) =>
@@ -761,23 +766,18 @@ class _EcoMapScreenState extends State<EcoMapScreen> {
                             (route) => DropdownMenuItem(
                               value: route,
                               child: Text(
-                                '${route.name} · cost ${route.costText}',
+                                '${route.name} · ${route.durationMinutes} min · ${route.distanceKm.toStringAsFixed(1)} km',
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           )
                           .toList(),
                       onChanged: (value) => setState(() => _selected = value!),
                     ),
-                    Text(switch (_layer) {
-                      MapLayer.aqi => 'Average AQI ${_selected.aqi.average}',
-                      MapLayer.traffic =>
-                        'Estimated delay ${_selected.traffic.delayMinutes} min',
-                      MapLayer.noise =>
-                        'Estimated noise ${_selected.noise.decibels} dB',
-                      MapLayer.cost =>
-                        '${_selected.priorities} · ${_selected.costText}',
-                      MapLayer.routes => _selected.priorities,
-                    }),
+                    if (_layer == MapLayer.routes)
+                      Text(_selected.priorities)
+                    else
+                      _ReadingRow(route: _selected, metric: _layer.name),
                   ],
                 ),
               ),
@@ -820,107 +820,51 @@ class AnalyticsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final best = result.routes.first;
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Exposure analytics')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            result.routes.length == 1
-                ? 'Route exposure'
-                : 'Today’s route comparison',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: SizedBox(
-              height: 210,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 22, 20, 12),
-                child: LineChart(
-                  LineChartData(
-                    gridData: const FlGridData(show: true),
-                    titlesData: const FlTitlesData(show: true),
-                    borderData: FlBorderData(show: false),
-                    minY: 0,
-                    maxY: result.routes.last.cost * 1.1 + 0.1,
-                    lineBarsData: [
-                      LineChartBarData(
-                        isCurved: false,
-                        color: Theme.of(context).colorScheme.primary,
-                        barWidth: 4,
-                        dotData: const FlDotData(show: true),
-                        belowBarData: BarAreaData(
-                          show: true,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withOpacity(.14),
-                        ),
-                        spots: result.routes
-                            .asMap()
-                            .entries
-                            .map(
-                              (entry) => FlSpot(
-                                entry.key.toDouble(),
-                                entry.value.cost,
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
+      appBar: AppBar(title: const Text('Compare routes')),
+      body: SafeArea(
+          child: Center(
+              child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Text('${result.source.label} → ${result.destination.label}',
+              style: theme.textTheme.titleLarge),
           const SizedBox(height: 14),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Environmental exposure summary',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '${best.priorities} · Lower cost is better. '
-                    '${best.recommended ? "${best.name} is a best match." : result.routes.length == 1 ? "One route available." : "All routes have equal cost."}',
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.tonalIcon(
-                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Report export is available once route history is connected to a signed-in account.',
-                        ),
-                      ),
-                    ),
-                    icon: const Icon(Icons.ios_share_outlined),
-                    label: const Text('Export report'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          ...result.routes.map(
-            (route) => Card(
-              child: ListTile(
-                title: Text(route.name),
-                subtitle: Text(
-                  'AQI ${route.aqi.average} · ${route.noise.decibels.toStringAsFixed(0)} dB · ${route.traffic.level} traffic',
-                ),
-                trailing: Text('Cost ${route.costText}'),
-              ),
-            ),
-          ),
-        ],
-      ),
+          for (final metric in [
+            'time',
+            ...result.routes.first.contributions.keys
+          ])
+            Card(
+                elevation: 0,
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(_labels[metric]!,
+                            style: theme.textTheme.titleMedium),
+                        for (final route in result.routes)
+                          Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: Row(children: [
+                                Expanded(child: Text(route.name)),
+                                Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                        [
+                                          _reading(route, metric),
+                                          _sourceLabel(route, metric)
+                                        ]
+                                            .where((s) => s.isNotEmpty)
+                                            .join(' · '),
+                                        textAlign: TextAlign.end)),
+                              ])),
+                      ]),
+                )),
+        ]),
+      ))),
     );
   }
 }

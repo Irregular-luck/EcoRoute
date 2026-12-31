@@ -4,7 +4,25 @@ from django.contrib.gis.db import models as gis_models
 from django.db import models
 
 
+class Profile(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    username = models.CharField(max_length=30, null=True, blank=True)
+    preferences = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(models.functions.Lower("username"), name="unique_profile_name")]
+
+
+class SavedLocation(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    label = models.CharField(max_length=64)
+    address = models.CharField(max_length=255)
+
+
 class RouteSearch(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True)
+    hidden = models.BooleanField(default=False)
+    preferences = models.JSONField(default=list)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     source_label = models.CharField(max_length=255)
     destination_label = models.CharField(max_length=255)

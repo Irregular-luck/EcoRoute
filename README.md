@@ -29,9 +29,11 @@ For a physical Android device, replace `10.0.2.2` with the LAN IP address of the
 
 Choose **New to EcoRoute? Create account** and enter an email and password. After registration, enter the password again and log in. The app holds tokens in memory. Logging out or restarting the app requires another login. Use test credentials over local HTTP and HTTPS for real accounts.
 
-1. Send `email` and `password` to `POST /api/auth/register`. Success returns HTTP 201 without tokens.
+1. Send `username`, `email`, `password` and `confirm_password` to `POST /api/auth/register`. Success returns HTTP 201 without tokens.
 2. Send the trimmed, lowercase email as `username` with `password` to `POST /api/auth/token`.
 3. Include `Authorization: Bearer <access>` on all non-auth API requests. Send `refresh` to `POST /api/auth/token/refresh` to renew access.
+
+Use Profile to set a unique username and default priorities. Existing users continue logging in with email. Saved places accept addresses or latitude,longitude pairs. The heart saves the original route. Search again requests fresh alternatives with the current priorities.
 
 ## API
 
@@ -41,4 +43,4 @@ For a two-priority search, send `{"source":"Bengaluru","destination":"Indiranaga
 
 ## Production notes
 
-Provider clients use demo values when credentials are absent. Before public deployment, configure HTTPS and a private Django secret key, review rate limits, and scope stored route readings and analytics to individual users. The current latest readings and aggregate analytics are shared across authenticated accounts.
+Provider clients use demo values when credentials are absent. Before public deployment, configure HTTPS and a private Django secret key, and review rate limits. Searches, favourites, saved places, latest readings and aggregates are scoped to the authenticated account. Searches predating ownership are excluded. Clearing history keeps searches with saved routes hidden until their last favourite is removed.

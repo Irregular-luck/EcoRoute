@@ -27,7 +27,7 @@ class RouteRecommendationView(APIView):
             return Response({"detail": str(error)}, status=400)
         except RoutingUnavailable as error:
             return Response({"detail": str(error)}, status=503)
-        routes = persist_recommendations(result)
+        routes = persist_recommendations(result, request.user)
         return Response({"preferences": result["preferences"], "source": result["source"], "destination": result["destination"], "routes": routes})
 
 
@@ -50,7 +50,7 @@ class LatestEnvironmentalView(APIView):
     field = "aqi_average"
 
     def get(self, request):
-        reading = EnvironmentalReading.objects.order_by("-sampled_at").first()
+        reading = EnvironmentalReading.objects.filter(route__search__user=request.user, route__search__hidden=False).order_by("-sampled_at").first()
         if not reading:
             return Response({"detail": "No route analysis has been run yet."}, status=404)
         payload = {"aqi": reading.aqi_average, "traffic": reading.traffic_score, "weather": reading.weather_description, "provider": reading.provider, "sampled_at": reading.sampled_at}
@@ -59,5 +59,6 @@ class LatestEnvironmentalView(APIView):
 
 class AnalyticsView(APIView):
     def get(self, request):
-        risk = RouteScore.objects.aggregate(average=Avg("environmental_risk_score"))["average"]
-        return Response({"analysed_routes": RouteScore.objects.count(), "average_environmental_risk": round(risk or 0, 1), "note": "Use this endpoint as the data source for exposure trend charts."})
+        scores = RouteScore.objects.filter(route__search__user=request.user, route__search__hidden=False)
+        risk = scores.aggregate(average=Avg("environmental_risk_score"))["average"]
+        return Response({"analysed_routes": scores.count(), "average_environmental_risk": round(risk or 0, 1), "note": "Use this endpoint as the data source for exposure trend charts."})

@@ -386,12 +386,12 @@ def build_recommendations(source_label: str, destination_label: str, preferences
 
 
 @transaction.atomic
-def persist_recommendations(result: dict[str, Any]) -> list[dict[str, Any]]:
+def persist_recommendations(result: dict[str, Any], user=None) -> list[dict[str, Any]]:
     source = result["source"]
     destination = result["destination"]
     source_lon, source_lat = source["coordinates"][1], source["coordinates"][0]
     destination_lon, destination_lat = destination["coordinates"][1], destination["coordinates"][0]
-    search = RouteSearch.objects.create(source_label=source["label"], destination_label=destination["label"], source=Point(source_lon, source_lat), destination=Point(destination_lon, destination_lat))
+    search = RouteSearch.objects.create(user=user, preferences=result["preferences"], source_label=source["label"], destination_label=destination["label"], source=Point(source_lon, source_lat), destination=Point(destination_lon, destination_lat))
     serialized = []
     for item in result["routes"]:
         candidate, metrics, noise, risk = item["route"], item["metrics"], item["noise"], item["risk"]

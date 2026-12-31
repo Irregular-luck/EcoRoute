@@ -12,6 +12,8 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
+  final username = TextEditingController();
+  final confirm = TextEditingController();
   final email = TextEditingController();
   final password = TextEditingController();
   EcoRouteApi get api => widget.api;
@@ -21,6 +23,8 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   void dispose() {
+    username.dispose();
+    confirm.dispose();
     email.dispose();
     password.dispose();
     super.dispose();
@@ -28,6 +32,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   void switchForm({bool registered = false}) {
     password.clear();
+    confirm.clear();
     setState(() {
       registering = !registering;
       hidden = true;
@@ -46,12 +51,17 @@ class _AuthScreenState extends State<AuthScreen> {
       if (!address.contains('@') || password.text.isEmpty) {
         error = 'Enter your email address and password.';
       }
+      if (registering && username.text.trim().isEmpty)
+        error = 'Choose a username.';
+      if (registering && password.text != confirm.text)
+        error = 'Passwords do not match.';
       busy = error == null;
     });
     if (!busy) return;
     try {
       if (registering) {
-        await api.register(address, password.text);
+        await api.register(
+            address, password.text, username.text.trim(), confirm.text);
         if (mounted) switchForm(registered: true);
       } else {
         await api.login(address, password.text);
@@ -69,7 +79,7 @@ class _AuthScreenState extends State<AuthScreen> {
         _ => 'Could not reach EcoRoute. Check your connection and try again.',
       };
     } catch (_) {
-      error = 'Unexpected server response. Please try again.';
+      error = 'We couldn’t finish that. Please try again.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -92,14 +102,26 @@ class _AuthScreenState extends State<AuthScreen> {
             Text('EcoRoute',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.headlineMedium),
-            const SizedBox(height: 32),
+            const SizedBox(height: 24),
             Text(title, style: theme.textTheme.headlineSmall),
             if (success)
               Text('Registration successful! Please log in.',
                   style: TextStyle(color: theme.colorScheme.primary)),
             const SizedBox(height: 20),
+            if (registering) ...[
+              TextField(
+                  controller: username,
+                  enabled: !busy,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                      labelText: 'Username',
+                      helperText: '3–30 letters, numbers or underscores',
+                      border: OutlineInputBorder())),
+              const SizedBox(height: 16),
+            ],
             TextField(
                 controller: email,
+                autofillHints: const [AutofillHints.email],
                 enabled: !busy,
                 autocorrect: false,
                 keyboardType: TextInputType.emailAddress,
@@ -109,11 +131,18 @@ class _AuthScreenState extends State<AuthScreen> {
             const SizedBox(height: 16),
             TextField(
                 controller: password,
+                autofillHints: [
+                  registering
+                      ? AutofillHints.newPassword
+                      : AutofillHints.password
+                ],
                 enabled: !busy,
                 obscureText: hidden,
                 autocorrect: false,
                 enableSuggestions: false,
-                onSubmitted: (_) => submit(),
+                textInputAction:
+                    registering ? TextInputAction.next : TextInputAction.done,
+                onSubmitted: registering ? null : (_) => submit(),
                 decoration: InputDecoration(
                     labelText: 'Password',
                     border: const OutlineInputBorder(),
@@ -125,10 +154,25 @@ class _AuthScreenState extends State<AuthScreen> {
                         icon: Icon(hidden
                             ? Icons.visibility
                             : Icons.visibility_off)))),
+            if (registering) ...[
+              const SizedBox(height: 16),
+              TextField(
+                  controller: confirm,
+                  enabled: !busy,
+                  obscureText: hidden,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onSubmitted: (_) => submit(),
+                  decoration: const InputDecoration(
+                      labelText: 'Confirm password',
+                      border: OutlineInputBorder())),
+            ],
             if (error != null)
               Text(error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: 20),
             FilledButton(
+                style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50)),
                 onPressed: busy ? null : submit,
                 child: Text(busy ? 'Please wait…' : title)),
             TextButton(

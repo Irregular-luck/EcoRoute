@@ -7,6 +7,19 @@ import 'package:flutter_test/flutter_test.dart';
 
 class SearchApi extends EcoRouteApi {
   List<String> selection = [];
+  @override
+  Future<void> loadAccount([Map<String, dynamic>? changes]) async {
+    if (changes != null) profile.addAll(changes);
+  }
+
+  @override
+  Future<void> favourite(String id, bool save, {String? nickname}) async {
+    if (save) {
+      favourites.add(id);
+    } else {
+      favourites.remove(id);
+    }
+  }
 
   @override
   Future<RouteResponse> findRoutes(
@@ -42,7 +55,39 @@ class SearchApi extends EcoRouteApi {
 }
 
 void main() {
-  testWidgets('Select priorities, prevent empty search and show submitted cost',
+  testWidgets('Edit an existing profile and use a saved destination',
+      (tester) async {
+    final api = SearchApi();
+    api.profile = {
+      'email': 'test@example.com',
+      'username': '',
+      'preferences': ['traffic'],
+      'locations': [
+        {'id': 1, 'label': 'College', 'address': 'Delhi'}
+      ]
+    };
+    await tester.pumpWidget(ProviderScope(
+        overrides: [sessionProvider.overrideWith((ref) => api)],
+        child: const EcoRouteApp()));
+    await tester.tap(find.text('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('test@example.com'), findsOneWidget);
+    await tester.tap(find.text('Edit profile'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'TestUser');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Noise'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.profile['preferences'], contains('noise'));
+    await tester.tap(find.text('College'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello, TestUser'), findsOneWidget);
+    expect(find.text('Delhi'), findsOneWidget);
+  });
+
+  testWidgets('Show selected priorities and keep scores inside details',
       (tester) async {
     final api = SearchApi();
     tester.view.physicalSize = const Size(390, 940);
@@ -67,7 +112,63 @@ void main() {
     await tap('Find EcoRoute');
     expect(api.selection, ['noise', 'traffic']);
     expect(find.text('Noise + Traffic'), findsOneWidget);
-    expect(find.text('1.00\nCost'), findsOneWidget);
+    expect(find.text('1.00\nCost'), findsNothing);
+    expect(find.text('Sample data'), findsOneWidget);
+    expect(find.text('2 min delay'), findsOneWidget);
+    expect(find.text('Air quality'), findsNothing);
     expect(find.textContaining('Best match'), findsNothing);
+    await tester.tap(find.byTooltip('Save route'));
+    await tester.pumpAndSettle();
+    expect(api.favourites, contains('a'));
+    await tester.tap(find.byTooltip('Remove from favourites'));
+    await tester.pumpAndSettle();
+    expect(api.favourites, isEmpty);
+    await tap('Details');
+    expect(find.text('Weather'), findsOneWidget);
+    await tap('Score breakdown');
+    expect(find.textContaining('Total 1.00'), findsOneWidget);
+  });
+
+  testWidgets('Compact route cards and comparison on a narrow phone',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final trip = await SearchApi()
+        .findRoutes('Bengaluru', 'Indiranagar', ['aqi', 'traffic', 'noise']);
+    final first = trip.routes.first;
+    final other = RouteInfo(
+      id: 'b',
+      name: 'Route B',
+      coordinates: first.coordinates,
+      distanceKm: 7.1,
+      durationMinutes: 15,
+      aqi: first.aqi,
+      traffic: first.traffic,
+      weather: first.weather,
+      noise: first.noise,
+      risk: first.risk,
+      estimates: const ['weather'],
+      recommendations: const ['Best match'],
+      contributions: first.contributions,
+    );
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: ResultsScreen(
+                result: RouteResponse(
+      source: trip.source,
+      destination: trip.destination,
+      routes: [other, first],
+    )))));
+    expect(find.text('Best match'), findsOneWidget);
+    expect(find.text('Forecast'), findsOneWidget);
+    expect(find.text('Weather'), findsNothing);
+    expect(find.text('Route A'), findsOneWidget);
+    await tester.tap(find.text('Compare'));
+    await tester.pumpAndSettle();
+    expect(find.text('Compare routes'), findsOneWidget);
+    expect(find.text('Travel time'), findsOneWidget);
+    expect(find.text('15 min'), findsOneWidget);
+    expect(find.text('12 min'), findsOneWidget);
   });
 }
